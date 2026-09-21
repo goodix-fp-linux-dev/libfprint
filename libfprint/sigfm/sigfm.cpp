@@ -60,10 +60,10 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
 } // namespace bin
 
 namespace {
-constexpr auto distance_match = 0.75;
-constexpr auto length_match = 0.05;
-constexpr auto angle_match = 0.05;
-constexpr auto min_match = 5;
+constexpr auto distance_match = 0.82;
+constexpr auto length_match = 0.10;
+constexpr auto angle_match = 0.10;
+constexpr auto min_match = 3;
 struct match {
     cv::Point2i p1;
     cv::Point2i p2;

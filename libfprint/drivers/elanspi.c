@@ -1375,6 +1375,7 @@ static void
 elanspi_fp_frame_stitch_and_submit (FpiDeviceElanSpi *self)
 {
   g_autoptr(FpImage) img = NULL;
+  g_autoptr(FpImage) cropped = NULL;
   struct fpi_frame_asmbl_ctx assembling_ctx = {
     .image_width = (self->frame_width * 3) / 2,
 
@@ -1390,18 +1391,72 @@ elanspi_fp_frame_stitch_and_submit (FpiDeviceElanSpi *self)
   fpi_do_movement_estimation (&assembling_ctx, frame_start);
   img = fpi_assemble_frames (&assembling_ctx, frame_start);
 
-  /* The assembled image is used at native scale: its ~10px ridge period is
-   * already in the matcher's expected band, and a 2x upscale only starves
-   * feature extraction. FPI_IMAGE_PARTIAL is not set since on these narrow
-   * strips it would cull most minutiae as perimeter points. Light smoothing
-   * suppresses sensor noise that otherwise creates spurious features. */
-  elanspi_smooth_image (img);
-  img->flags |= FPI_IMAGE_COLORS_INVERTED;
+  /* Crop black border columns: the assembler uses a canvas wider than the
+   * frame to accommodate horizontal shift, but the resulting zero-padded
+   * columns create artificial SIFT keypoints that are non-repeatable and
+   * degrade matching accuracy. */
+  {
+    int min_x = (int) img->width, max_x = -1;
+    int x, y;
 
-  fp_dbg ("stitched image %dx%d submitted to SIGFM", img->width, img->height);
+    for (y = 0; y < (int) img->height; y++)
+      for (x = 0; x < (int) img->width; x++)
+        if (img->data[y * img->width + x] > 0)
+          {
+            if (x < min_x)
+              min_x = x;
+            if (x > max_x)
+              max_x = x;
+          }
 
-  /* submit image */
-  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), g_steal_pointer (&img));
+    if (max_x >= min_x && (min_x > 0 || max_x < (int) img->width - 1))
+      {
+        int new_w = max_x - min_x + 1;
+
+        /* Pixman requires rowstride aligned to sizeof(uint32_t). Round
+         * width up to a multiple of 4 and shift crop left to compensate. */
+        int aligned_w = (new_w + 3) & ~3;
+        int extra = aligned_w - new_w;
+        min_x = min_x - extra / 2;
+        if (min_x < 0)
+          min_x = 0;
+        if (min_x + aligned_w > (int) img->width)
+          aligned_w = (int) img->width - min_x;
+        new_w = aligned_w;
+
+        cropped = fp_image_new (new_w, img->height);
+        cropped->flags = img->flags;
+        for (y = 0; y < (int) img->height; y++)
+          memcpy (&cropped->data[y * new_w],
+                  &img->data[y * img->width + min_x],
+                  new_w);
+      }
+    else
+      {
+        cropped = g_object_ref (img);
+      }
+  }
+
+  /* Smooth before upscale to suppress sensor noise speckle. */
+  elanspi_smooth_image (cropped);
+  cropped->flags |= FPI_IMAGE_COLORS_INVERTED;
+
+  /* Upscale 3x: the native ~80×50 images are too small for SIFT to build
+   * a meaningful scale-space pyramid (only 1-2 octaves). At 3x (~240×150)
+   * SIFT gets 3-4 octaves, producing more stable and repeatable keypoints
+   * that dramatically improve match consistency. */
+  {
+    g_autoptr(FpImage) scaled = fpi_image_resize (cropped, 3, 3);
+    scaled->flags = cropped->flags;
+
+    g_warning ("DEBUG_ELANSPI: raw=%dx%d, cropped=%dx%d, scaled=%dx%d",
+               img->width, img->height,
+               cropped->width, cropped->height,
+               scaled->width, scaled->height);
+
+    /* submit image */
+    fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), g_steal_pointer (&scaled));
+  }
 
   /* clean out frame data */
   g_slist_free_full (g_steal_pointer (&self->fp_frame_list), g_free);
@@ -1772,7 +1827,7 @@ fpi_device_elanspi_class_init (FpiDeviceElanSpiClass *klass)
    * by ~3 orders of magnitude. Threshold chosen from a measured corpus:
    * impostor pairs scored <= 26, genuine pairs typically 10^3..10^7. */
   img_class->algorithm = FPI_DEVICE_ALGO_SIGFM;
-  img_class->bz3_threshold = 30;
+  img_class->bz3_threshold = 12;
   img_class->img_open = elanspi_open;
   img_class->activate = elanspi_activate;
   img_class->deactivate = elanspi_deactivate;
