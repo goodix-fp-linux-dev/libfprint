@@ -61,8 +61,8 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
 
 namespace {
 constexpr auto distance_match = 0.82;
-constexpr auto length_match = 0.10;
-constexpr auto angle_match = 0.10;
+constexpr auto length_match = 0.12;
+constexpr auto angle_match = 0.12;
 constexpr auto min_match = 3;
 struct match {
     cv::Point2i p1;
@@ -123,7 +123,7 @@ SigfmImgInfo* sigfm_extract(const SigfmPix* pix, int width, int height)
     std::vector<cv::KeyPoint> pts;
 
     cv::Mat descs;
-    cv::SIFT::create()->detectAndCompute(img, roi, pts, descs);
+    cv::SIFT::create(0, 3, 0.02, 20.0, 1.4)->detectAndCompute(img, roi, pts, descs);
 
     auto* info = new SigfmImgInfo{pts, descs};
     return info;

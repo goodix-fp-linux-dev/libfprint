@@ -1329,14 +1329,11 @@ elanspi_fp_assembling_get_pixel (struct fpi_frame_asmbl_ctx *ctx, struct fpi_fra
   return frame->data[y * ctx->frame_width + x];
 }
 
-/* Separable gaussian smoothing pass (sigma ~1.2, radius 3). Suppresses
- * sensor-noise speckle that otherwise produces spurious, non-repeatable
- * image features on the eFSA80SC. */
+/* 3-tap blur [1, 2, 1] / 4. Suppresses sensor-noise speckle
+ * without blurring 3-4px fingerprint ridge minutiae. */
 static void
 elanspi_smooth_image (FpImage *img)
 {
-  /* gaussian kernel, sigma=1.2 */
-  static const guint kern[7] = { 34, 111, 218, 298, 218, 111, 34 };
   guint w = img->width, h = img->height;
   g_autofree guint8 *tmp = g_malloc (w * h);
   guint8 *data = (guint8 *) img->data;
@@ -1344,30 +1341,19 @@ elanspi_smooth_image (FpImage *img)
   for (guint y = 0; y < h; y++)
     for (guint x = 0; x < w; x++)
       {
-        guint acc = 0, wsum = 0;
-        for (gint k = -3; k <= 3; k++)
-          {
-            gint xx = (gint) x + k;
-            if (xx < 0 || xx >= (gint) w)
-              continue;
-            acc += kern[k + 3] * data[y * w + xx];
-            wsum += kern[k + 3];
-          }
-        tmp[y * w + x] = acc / wsum;
+        guint left = (x > 0) ? data[y * w + x - 1] : data[y * w + x];
+        guint mid = data[y * w + x];
+        guint right = (x + 1 < w) ? data[y * w + x + 1] : data[y * w + x];
+        tmp[y * w + x] = (left + 2 * mid + right + 2) / 4;
       }
+
   for (guint y = 0; y < h; y++)
     for (guint x = 0; x < w; x++)
       {
-        guint acc = 0, wsum = 0;
-        for (gint k = -3; k <= 3; k++)
-          {
-            gint yy = (gint) y + k;
-            if (yy < 0 || yy >= (gint) h)
-              continue;
-            acc += kern[k + 3] * tmp[yy * w + x];
-            wsum += kern[k + 3];
-          }
-        data[y * w + x] = acc / wsum;
+        guint top = (y > 0) ? tmp[(y - 1) * w + x] : tmp[y * w + x];
+        guint mid = tmp[y * w + x];
+        guint bot = (y + 1 < h) ? tmp[(y + 1) * w + x] : tmp[y * w + x];
+        data[y * w + x] = (top + 2 * mid + bot + 2) / 4;
       }
 }
 
@@ -1499,7 +1485,7 @@ elanspi_fp_frame_handler (FpiSsm *ssm, FpiDeviceElanSpi *self)
     case ELANSPI_GUESS_EMPTY:
       self->fp_empty_counter += 1;
       fp_dbg ("<fp_frame> got empty");
-      if (self->fp_empty_counter > 3)
+      if (self->fp_empty_counter > 5)
         {
           fp_dbg ("<fp_frame> have enough debounce");
           if (g_slist_length (self->fp_frame_list) >= ELANSPI_MIN_FRAMES_SWIPE)
@@ -1519,7 +1505,7 @@ elanspi_fp_frame_handler (FpiSsm *ssm, FpiDeviceElanSpi *self)
     case ELANSPI_GUESS_FINGERPRINT:
       if (self->fp_empty_counter && self->fp_frame_list)
         {
-          if (self->fp_empty_counter <= 2)
+          if (self->fp_empty_counter <= 4)
             {
               fp_dbg ("<fp_frame> momentary gap during swipe, keeping list");
               self->fp_empty_counter = 0;
@@ -1827,7 +1813,7 @@ fpi_device_elanspi_class_init (FpiDeviceElanSpiClass *klass)
    * by ~3 orders of magnitude. Threshold chosen from a measured corpus:
    * impostor pairs scored <= 26, genuine pairs typically 10^3..10^7. */
   img_class->algorithm = FPI_DEVICE_ALGO_SIGFM;
-  img_class->bz3_threshold = 12;
+  img_class->bz3_threshold = 3;
   img_class->img_open = elanspi_open;
   img_class->activate = elanspi_activate;
   img_class->deactivate = elanspi_deactivate;
