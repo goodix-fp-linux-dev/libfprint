@@ -295,6 +295,11 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
       return FPI_MATCH_ERROR;
     }
   SigfmImgInfo * against = g_ptr_array_index (print->prints, 0);
+  gint best_score = 0;
+
+  g_warning ("DEBUG_SIGFM: probe keypoints=%d, templates=%d, threshold=%d",
+             sigfm_keypoints_count (against), template->prints->len, bz3_threshold);
+
   for (int i = 0; i != template->prints->len; ++i)
     {
       SigfmImgInfo * pinfo = g_ptr_array_index (template->prints, i);
@@ -305,10 +310,15 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
                                              "error in sigfm_match_score");
           return FPI_MATCH_ERROR;
         }
-      fp_dbg ("sigfm score %d/%d", score, bz3_threshold);
+      g_warning ("DEBUG_SIGFM: template %d/%d - gallery_kp=%d, score=%d",
+                 i + 1, template->prints->len,
+                 sigfm_keypoints_count (pinfo), score);
+      if (score > best_score)
+        best_score = score;
       if (score >= bz3_threshold)
         return FPI_MATCH_SUCCESS;
     }
+  g_warning ("DEBUG_SIGFM: FAIL best_score=%d < threshold=%d", best_score, bz3_threshold);
   return FPI_MATCH_FAIL;
 }
 
