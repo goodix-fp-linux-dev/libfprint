@@ -37,6 +37,19 @@ struct _FpiDeviceGoodixTlsClass
   gint               interface;
   guint8             ep_in;
   guint8             ep_out;
+
+  /* Size of the bulk-IN URB used by the read loop. 0 uses the default
+   * GOODIX_EP_IN_MAX_BUF_SIZE. Windows submits 32 KiB URBs for the GM168, and
+   * some hosts only complete a transfer on a short packet, so a device that
+   * pads to the URB size can stall a larger request.
+   */
+  guint32            ep_in_max_buf;
+
+  /* Timeout for an image read (0x20) in milliseconds. 0 uses GOODIX_TIMEOUT.
+   * The image arrives over TLS after the MCU acknowledges 0x20, so it needs
+   * more time than a plain command on slow hosts.
+   */
+  guint              image_timeout;
 };
 
 typedef struct __attribute__((__packed__)) _GoodixCallbackInfo
@@ -271,6 +284,8 @@ void goodix_send_nop (FpDevice          *dev,
  * @param user_data
  */
 void goodix_send_mcu_get_image (FpDevice           *dev,
+                                const guint8       *payload,
+                                guint16             payload_len,
                                 GoodixImageCallback callback,
                                 gpointer            user_data);
 
@@ -473,6 +488,27 @@ void goodix_send_preset_psk_read (FpDevice                   *dev,
                                   guint16                     length,
                                   GoodixPresetPskReadCallback callback,
                                   gpointer                    user_data);
+
+/**
+ * @brief Read the preset PSK using the GM168 16-byte request body
+ *
+ * GM168SEC firmware expects length, offset, tag and a reserved word as four
+ * little-endian 32-bit fields, which the legacy helper above does not send.
+ * The read also brings the sensor's TLS key state back in sync after a failed
+ * handshake; without it a sensor left in that state rejects every later
+ * handshake until it is power-cycled.
+ *
+ * @param dev
+ * @param flags tag selecting the key field, 0xbb020001 for SHA256(PSK)
+ * @param length number of bytes to read
+ * @param callback
+ * @param user_data
+ */
+void goodix_send_gm168_preset_psk_read (FpDevice                   *dev,
+                                        guint32                     flags,
+                                        guint32                     length,
+                                        GoodixPresetPskReadCallback callback,
+                                        gpointer                    user_data);
 /**
  * @brief Request the OTP (One Time Password) from the device
  *
@@ -517,6 +553,21 @@ gboolean goodix_dev_deinit (FpDevice *dev,
  */
 void goodix_reset_state (FpDevice *dev);
 
+/**
+ * @brief Reset the USB device and re-claim its interface
+ *
+ * A rejected TLS handshake can leave the sensor in a state that survives the
+ * protocol reset command: every later handshake fails the same way until the
+ * sensor sees a USB port reset. This performs that reset and restores the
+ * interface claim so the driver can keep using the device.
+ *
+ * @param dev
+ * @param error
+ * @return gboolean TRUE if the device was reset and re-claimed
+ */
+gboolean goodix_usb_reset (FpDevice *dev,
+                           GError  **error);
+
 // ---- DEV SECTION END ----
 
 // -----------------------------------------------------------------------------
@@ -534,6 +585,21 @@ void goodix_reset_state (FpDevice *dev);
 void goodix_read_tls (FpDevice         *dev,
                       GoodixTlsCallback callback,
                       gpointer          user_data);
+
+/**
+ * @brief Select the PSK used for the next TLS handshake
+ *
+ * Device drivers that can read the sensor's PSK (or a digest identifying it)
+ * use this to hand OpenSSL the matching key. Passing length 0 restores the
+ * legacy all-zero key.
+ *
+ * @param dev
+ * @param psk key bytes, may be NULL when length is 0
+ * @param length key length, at most 32
+ */
+void goodix_set_tls_psk (FpDevice     *dev,
+                         const guint8 *psk,
+                         guint16       length);
 
 /**
  * @brief Initialise TLS with the device. Performs handshaking and such for you
@@ -564,6 +630,8 @@ gboolean goodix_shutdown_tls (FpDevice *dev,
  * @param user_data
  */
 void goodix_tls_read_image (FpDevice           *dev,
+                            const guint8       *payload,
+                            guint16             payload_len,
                             GoodixImageCallback callback,
                             gpointer            user_data);
 

@@ -18,10 +18,41 @@
  */
 
 #define FP_COMPONENT "image_device"
+
+#include <stdint.h>
+
 #include "fpi-log.h"
 
 #include "fp-image-device-private.h"
 #include "fp-image-device.h"
+#include "fpi-print.h"
+#include "sigfm/sigfm.hpp"
+
+/* SIGFM scores a stage by the number of matches that agree on one rotation,
+ * scale and translation. A stage needs eight such inliers to count towards
+ * consensus. Verification succeeds with one strongly supported stage or three
+ * corroborating stages. On labelled 581a captures with a 20-stage gallery,
+ * genuine presses scored 8-27 inliers while 21 different-finger presses never
+ * exceeded seven. A single stage therefore needs nine inliers: one above the
+ * best impostor cluster, and enough to recover the weakest genuine presses.
+ */
+#define SIGFM_STAGE_MIN_INLIERS 8
+#define SIGFM_STRONG_INLIERS 9
+#define SIGFM_MIN_STAGES 3
+
+/* A new enrollment press scoring this well against an already stored stage is
+ * almost certainly the same placement, so it adds nothing to gallery coverage.
+ * It is twice the best score any wrong finger reached in hardware testing.
+ */
+#define SIGFM_ENROLL_DUPLICATE_INLIERS 16
+
+/* Usable presses on this sensor produced 66-256 keypoints, while a frame
+ * captured without a proper finger produced 10. A partial press leaves large
+ * flat areas with no ridge detail; every validated press covered at least 62%
+ * of the active area, so these cutoffs sit below the observed range.
+ */
+#define SIGFM_MIN_KEYPOINTS 30
+#define SIGFM_MIN_COVERAGE 0.55
 
 /**
  * SECTION: fpi-image-device
@@ -75,6 +106,9 @@ fpi_image_device_deactivate (FpImageDevice *self, gboolean cancelling)
     }
   if (!cancelling && priv->state != FPI_IMAGE_DEVICE_STATE_IDLE)
     g_warning ("Deactivating image device while it is not idle, this should not happen.");
+
+  if (priv->enroll_features)
+    g_ptr_array_set_size (priv->enroll_features, 0);
 
   fp_dbg ("Deactivating image device");
   fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_DEACTIVATING);
@@ -300,6 +334,9 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
         {
           fpi_print_add_print (enroll_print, print);
           priv->enroll_stage += 1;
+          g_message ("Minutiae in captured frame: %d (enroll stage %d)",
+                     fp_image_get_minutiae (image) ? fp_image_get_minutiae (image)->len : 0,
+                     priv->enroll_stage);
         }
 
       fpi_device_enroll_progress (device, priv->enroll_stage,
@@ -322,6 +359,8 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       FpiMatchResult result;
 
       fpi_device_get_verify_data (device, &template);
+      g_message ("Verify probe: extracted %d minutiae",
+                 fp_image_get_minutiae (image) ? fp_image_get_minutiae (image)->len : 0);
       if (print)
         result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
       else
@@ -454,7 +493,7 @@ fpi_image_device_report_finger_status (FpImageDevice *self,
        */
       fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_IDLE);
 
-      if (action != FPI_DEVICE_ACTION_ENROLL)
+      if (action != FPI_DEVICE_ACTION_ENROLL || priv->enroll_stage == fp_device_get_nr_enroll_stages (device))
         fpi_image_device_deactivate (self, FALSE);
       else
         fp_image_device_enroll_maybe_await_finger_on (self);
@@ -475,6 +514,365 @@ fpi_image_device_report_finger_status (FpImageDevice *self,
  * including e.g. an enroll operation which captures multiple images during
  * one session.
  */
+/* Fraction of the active sensor area that carries ridge-like detail. Pressed
+ * tiles have a grey-level standard deviation far above the flat areas left by a
+ * finger that only touches an edge, so a low value means the press is partial.
+ */
+static gdouble
+sigfm_image_coverage (const guchar *data, gint width, gint height)
+{
+  const gint tile = 8;
+  const gdouble min_std = 25.0;
+  gint active = 0;
+  gint total = 0;
+
+  for (gint ty = 2; ty + tile <= height - 2; ty += tile)
+    for (gint tx = 2; tx + tile <= width - 2; tx += tile)
+      {
+        gdouble sum = 0.0;
+        gdouble sum_sq = 0.0;
+        const gdouble n = tile * tile;
+
+        for (gint y = ty; y < ty + tile; y++)
+          for (gint x = tx; x < tx + tile; x++)
+            {
+              const gdouble v = data[y * width + x];
+              sum += v;
+              sum_sq += v * v;
+            }
+
+        total++;
+
+        if (sum_sq / n - (sum / n) * (sum / n) >= min_std * min_std)
+          active++;
+      }
+
+  return total > 0 ? (gdouble) active / total : 0.0;
+}
+
+/* Reject a press that is nearly identical to an already stored enrollment
+ * stage: it would only duplicate existing coverage. The threshold is well above
+ * what any wrong finger scored, so only repeated placements are discarded.
+ */
+static gboolean
+sigfm_enroll_stage_is_duplicate (SigfmImgInfo *info,
+                                 GPtrArray *enroll_features,
+                                 guint *matched_stage,
+                                 gint *matched_score)
+{
+  for (guint i = 0; i < enroll_features->len; i++)
+    {
+      GBytes *stage = g_ptr_array_index (enroll_features, i);
+      gsize stage_len = 0;
+      const guint8 *stage_data = g_bytes_get_data (stage, &stage_len);
+      SigfmImgInfo *previous = sigfm_deserialize_binary (
+        stage_data, stage_len <= G_MAXINT ? (gint) stage_len : 0);
+
+      if (!previous)
+        {
+          g_warning ("SIGFM enroll: could not decode stored stage %u for duplicate check",
+                     i + 1);
+          continue;
+        }
+
+      g_autofree gchar *stage_label = g_strdup_printf ("enroll duplicate stage %u", i + 1);
+      gint score = sigfm_match_score (info, previous, stage_label);
+      sigfm_free_info (previous);
+
+      g_message ("SIGFM enroll: candidate similarity to stage %u: %d",
+                 i + 1, score);
+
+      if (score >= SIGFM_ENROLL_DUPLICATE_INLIERS)
+        {
+          *matched_stage = i + 1;
+          *matched_score = score;
+          return TRUE;
+        }
+    }
+
+  return FALSE;
+}
+
+static void
+fpi_image_device_sigfm_process (FpImageDevice *self, FpImage *image)
+{
+  FpImageDevicePrivate *priv = fp_image_device_get_instance_private (self);
+  FpDevice *device = FP_DEVICE (self);
+  FpiDeviceAction action = fpi_device_get_current_action (device);
+  GError *error = NULL;
+  gsize img_len = 0;
+  const guchar *img_data = fp_image_get_data (image, &img_len);
+  gint width = fp_image_get_width (image);
+  gint height = fp_image_get_height (image);
+
+  priv->minutiae_scan_active = FALSE;
+
+  if (action == FPI_DEVICE_ACTION_CAPTURE)
+    {
+      priv->capture_image = g_object_ref (image);
+      fp_image_device_maybe_complete_action (self, NULL);
+      return;
+    }
+
+  SigfmImgInfo *info = sigfm_extract (img_data, width, height);
+  int kpts = sigfm_keypoints_count (info);
+  const gdouble coverage = sigfm_image_coverage (img_data, width, height);
+  g_message ("SIGFM: extracted %d keypoints from %dx%d image (ridge coverage %.2f)",
+             kpts, width, height, coverage);
+
+  if (kpts < SIGFM_MIN_KEYPOINTS)
+    {
+      g_warning ("SIGFM: too few keypoints (%d < %d), requesting retry",
+                 kpts, SIGFM_MIN_KEYPOINTS);
+      if (info)
+        sigfm_free_info (info);
+      info = NULL;
+      error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_CENTER_FINGER, "Please place your finger over the sensor");
+    }
+
+  if (action == FPI_DEVICE_ACTION_ENROLL)
+    {
+      FpPrint *enroll_print = NULL;
+      fpi_device_get_enroll_data (device, &enroll_print);
+
+      if (!priv->enroll_features)
+        priv->enroll_features = g_ptr_array_new_with_free_func ((GDestroyNotify) g_bytes_unref);
+
+      if (!error && info && coverage < SIGFM_MIN_COVERAGE)
+        {
+          g_warning ("SIGFM enroll: ridge coverage %.2f is below %.2f; requesting a new placement",
+                     coverage, SIGFM_MIN_COVERAGE);
+          error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_CENTER_FINGER,
+                                            "Center your finger on the sensor");
+        }
+
+      if (!error && info && priv->enroll_features->len > 0)
+        {
+          guint matched_stage = 0;
+          gint matched_score = 0;
+
+          if (sigfm_enroll_stage_is_duplicate (info, priv->enroll_features,
+                                               &matched_stage, &matched_score))
+            {
+              g_warning ("SIGFM enroll: rejecting near-duplicate press (stage %u, score=%d); requesting a new placement",
+                         matched_stage, matched_score);
+              error = fpi_device_retry_new_msg (
+                FP_DEVICE_RETRY_GENERAL,
+                "This press is too similar to an earlier one. Move your finger to cover a different area.");
+            }
+        }
+
+      if (!error && info)
+        {
+          int out_len = 0;
+          unsigned char *sdata = sigfm_serialize_binary (info, &out_len);
+          if (sdata && out_len > 0)
+            {
+              g_ptr_array_add (priv->enroll_features, g_bytes_new_take (sdata, (gsize) out_len));
+              priv->enroll_stage += 1;
+              g_message ("SIGFM enroll: completed stage %d of %d (kpts=%d, bytes=%d)",
+                         priv->enroll_stage, fp_device_get_nr_enroll_stages (device), kpts, out_len);
+            }
+          else
+            {
+              error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Failed to serialize features");
+            }
+        }
+
+      if (info)
+        sigfm_free_info (info);
+
+      g_autoptr(FpPrint) stage_print = fp_print_new (device);
+      fpi_print_set_type (stage_print, FPI_PRINT_RAW);
+
+      fpi_device_enroll_progress (device, priv->enroll_stage,
+                                  error ? NULL : g_steal_pointer (&stage_print),
+                                  error);
+
+      if (priv->enroll_stage == fp_device_get_nr_enroll_stages (device))
+        {
+          GVariantBuilder builder;
+          g_variant_builder_init (&builder, G_VARIANT_TYPE ("aay"));
+          for (guint i = 0; i < priv->enroll_features->len; i++)
+            {
+              GBytes *b = g_ptr_array_index (priv->enroll_features, i);
+              g_variant_builder_add_value (&builder,
+                                           g_variant_new_from_bytes (G_VARIANT_TYPE ("ay"), b, TRUE));
+            }
+          GVariant *var = g_variant_builder_end (&builder);
+          fpi_print_set_raw_data (enroll_print, var);
+          fpi_print_set_type (enroll_print, FPI_PRINT_RAW);
+          g_ptr_array_set_size (priv->enroll_features, 0);
+
+          g_message ("SIGFM enroll: completed successfully with %u stages stored",
+                     fp_device_get_nr_enroll_stages (device));
+          fp_image_device_maybe_complete_action (self, NULL);
+          if (!priv->finger_present)
+            fpi_image_device_deactivate (self, FALSE);
+        }
+      else
+        {
+          fp_image_device_enroll_maybe_await_finger_on (self);
+        }
+    }
+  else if (action == FPI_DEVICE_ACTION_VERIFY)
+    {
+      FpPrint *template = NULL;
+      FpiMatchResult result = FPI_MATCH_FAIL;
+      fpi_device_get_verify_data (device, &template);
+
+      if (!error && info)
+        {
+          GVariant *template_var = fpi_print_get_raw_data (template);
+          if (!template_var)
+            {
+              g_warning ("SIGFM verify: template has no raw data!");
+              result = FPI_MATCH_ERROR;
+            }
+          else
+            {
+              int max_score = 0;
+              int matched_stages = 0;
+              int stage = 0;
+              GVariantIter iter;
+              GVariant *stage_bytes;
+
+              g_variant_iter_init (&iter, template_var);
+              while ((stage_bytes = g_variant_iter_next_value (&iter)) != NULL)
+                {
+                  gsize sz;
+                  const uint8_t *b = (const uint8_t *) g_variant_get_fixed_array (stage_bytes, &sz, 1);
+                  stage++;
+                  if (b && sz > 0)
+                    {
+                      SigfmImgInfo *gallery_info = sigfm_deserialize_binary (b, (int) sz);
+                      if (gallery_info)
+                        {
+                          g_autofree gchar *stage_label =
+                            g_strdup_printf ("verify stage %d", stage);
+                          int score = sigfm_match_score (info, gallery_info,
+                                                         stage_label);
+                          if (score > max_score)
+                            max_score = score;
+                          if (score >= SIGFM_STAGE_MIN_INLIERS)
+                            matched_stages++;
+                          sigfm_free_info (gallery_info);
+                        }
+                    }
+                  g_variant_unref (stage_bytes);
+                }
+
+              if (max_score >= SIGFM_STRONG_INLIERS ||
+                  matched_stages >= SIGFM_MIN_STAGES)
+                result = FPI_MATCH_SUCCESS;
+              else
+                {
+                  result = FPI_MATCH_FAIL;
+
+                  /* A failed match on a partial press says more about the
+                   * capture than about the finger, so ask for a better press
+                   * instead of reporting a mismatch.
+                   */
+                  if (coverage < SIGFM_MIN_COVERAGE)
+                    error = fpi_device_retry_new_msg (
+                      FP_DEVICE_RETRY_CENTER_FINGER,
+                      "Center your finger on the sensor");
+                }
+
+              g_message ("SIGFM verify: stages=%d, max_inliers=%d, "
+                         "matched_stages=%d -> %s",
+                         stage, max_score, matched_stages,
+                         result == FPI_MATCH_SUCCESS ? "MATCH" : "NO_MATCH");
+            }
+        }
+      else
+        {
+          result = FPI_MATCH_ERROR;
+        }
+
+      if (info)
+        sigfm_free_info (info);
+
+      g_autoptr(FpPrint) probe_print = fp_print_new (device);
+      fpi_print_set_type (probe_print, FPI_PRINT_RAW);
+
+      if (!error || error->domain == FP_DEVICE_RETRY)
+        fpi_device_verify_report (device, result, g_steal_pointer (&probe_print), g_steal_pointer (&error));
+
+      fp_image_device_maybe_complete_action (self, g_steal_pointer (&error));
+      if (error)
+        fpi_image_device_deactivate (self, TRUE);
+    }
+  else if (action == FPI_DEVICE_ACTION_IDENTIFY)
+    {
+      GPtrArray *templates = NULL;
+      FpPrint *matched_template = NULL;
+      fpi_device_get_identify_data (device, &templates);
+
+      if (!error && info && templates)
+        {
+          for (guint t = 0; t < templates->len; t++)
+            {
+              FpPrint *tmpl = g_ptr_array_index (templates, t);
+              GVariant *template_var = fpi_print_get_raw_data (tmpl);
+              if (!template_var)
+                continue;
+
+              int max_score = 0;
+              int matched_stages = 0;
+              int stage = 0;
+              GVariantIter iter;
+              GVariant *stage_bytes;
+
+              g_variant_iter_init (&iter, template_var);
+              while ((stage_bytes = g_variant_iter_next_value (&iter)) != NULL)
+                {
+                  gsize sz;
+                  const uint8_t *b = (const uint8_t *) g_variant_get_fixed_array (stage_bytes, &sz, 1);
+                  stage++;
+                  if (b && sz > 0)
+                    {
+                      SigfmImgInfo *gallery_info = sigfm_deserialize_binary (b, (int) sz);
+                      if (gallery_info)
+                        {
+                          g_autofree gchar *stage_label =
+                            g_strdup_printf ("identify stage %d", stage);
+                          int score = sigfm_match_score (info, gallery_info,
+                                                         stage_label);
+                          if (score > max_score)
+                            max_score = score;
+                          if (score >= SIGFM_STAGE_MIN_INLIERS)
+                            matched_stages++;
+                          sigfm_free_info (gallery_info);
+                        }
+                    }
+                  g_variant_unref (stage_bytes);
+                }
+
+              if (max_score >= SIGFM_STRONG_INLIERS ||
+                  matched_stages >= SIGFM_MIN_STAGES)
+                {
+                  matched_template = tmpl;
+                  break;
+                }
+            }
+        }
+
+      if (info)
+        sigfm_free_info (info);
+
+      g_autoptr(FpPrint) probe_print = fp_print_new (device);
+      fpi_print_set_type (probe_print, FPI_PRINT_RAW);
+
+      if (!error || error->domain == FP_DEVICE_RETRY)
+        fpi_device_identify_report (device, matched_template, g_steal_pointer (&probe_print), g_steal_pointer (&error));
+
+      fp_image_device_maybe_complete_action (self, g_steal_pointer (&error));
+      if (error)
+        fpi_image_device_deactivate (self, TRUE);
+    }
+}
+
 void
 fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
 {
@@ -493,6 +891,13 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
   g_debug ("Image device captured an image");
 
   priv->minutiae_scan_active = TRUE;
+
+  if (FP_IMAGE_DEVICE_GET_CLASS (self)->use_sigfm)
+    {
+      fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);
+      fpi_image_device_sigfm_process (self, image);
+      return;
+    }
 
   /* XXX: We also detect minutiae in capture mode, we solely do this
    *      to normalize the image which will happen as a by-product. */
