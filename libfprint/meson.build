@@ -139,6 +139,8 @@ driver_sources = {
         [ 'drivers/synaptics/synaptics.c', 'drivers/synaptics/bmkt_message.c' ],
     'goodixmoc' :
         [ 'drivers/goodixmoc/goodix.c', 'drivers/goodixmoc/goodix_proto.c' ],
+    'goodixtls511' :
+        [ 'drivers/goodixtls/goodix511.c' ],
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],
 }
@@ -156,6 +158,8 @@ helper_sources = {
         [ ],
     'virtual' :
         [ 'drivers/virtual-device-listener.c' ],
+    'goodixtls' :
+        [ 'drivers/goodixtls/goodix_proto.c', 'drivers/goodixtls/goodix.c', 'drivers/goodixtls/goodixtls.c', 'drivers/goodixtls/goodix5xx.c' ],
 }
 
 drivers_sources = []
@@ -294,6 +298,12 @@ libfprint_dep = declare_dependency(link_with: libfprint,
 
 install_headers(['fprint.h'] + libfprint_public_headers,
     subdir: versioned_libname
+)
+
+# fp-image.h (public) includes sigfm/sigfm.hpp, so external consumers such as
+# fprintd need that header installed alongside it.
+install_headers('sigfm/sigfm.hpp',
+    subdir: versioned_libname / 'sigfm'
 )
 
 libfprint_private_dep = declare_dependency(
