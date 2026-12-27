@@ -1,3 +1,29 @@
+# libfprint — Goodix 27c6:5117 (GF3658) support
+
+This is a derivative of [libfprint][Website] (via the
+[goodix-fp-linux-dev][gfld] `goodixtls` + SIGFM work) that adds support for the
+**Goodix 27c6:5117 / GF3658** press fingerprint sensor, so it can enroll and
+verify on Linux through `fprintd` and PAM.
+
+What this adds on top of the goodixtls/SIGFM tree:
+
+- a `goodixtls511` driver entry for `27c6:5117`;
+- matching via **SIGFM** (SIFT keypoints, OpenCV) instead of NBIS, which cannot
+  handle the sensor's small 88×80 image;
+- a build that works against **OpenCV 5** (OpenCV 4 still accepted).
+
+**TLS pre-shared key:** provisioned 51xx sensors need a per-sensor 32-byte PSK
+that is *not* shipped here. Provide yours at run time via the
+`GOODIX_TLS_PSK_FILE` environment variable — see
+[`docs/goodix511-tls-psk.md`](docs/goodix511-tls-psk.md).
+
+> Status: community/interop work, not affiliated with or endorsed by the
+> upstream fprint project. The goodixtls approach has not been accepted into
+> upstream libfprint.
+
+[gfld]: https://github.com/goodix-fp-linux-dev/libfprint
+
+---
 
 
 <div align="center">
