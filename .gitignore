@@ -2,3 +2,7 @@
 *.swp
 _build
 .vscode/
+
+# Sensor TLS pre-shared keys must never be committed
+*.psk
+goodix.psk
