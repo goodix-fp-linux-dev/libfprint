@@ -34,6 +34,8 @@
 #define GOODIX55A2_CAPTURE_INTERVAL_MS 30
 #define GOODIX55A2_LED_BLINK_MS 2000
 #define GOODIX55A2_CALIBRATION_MAX_DEVIATION 24.0
+#define GOODIX55A2_CALIBRATION_MAX_ATTEMPTS 3
+#define GOODIX55A2_CALIBRATION_RETRY_SETTLE_MS 120
 #define GOODIX55A2_PPMM (500.0 / 25.4)
 
 #define GOODIX55A2_FINGER_ON_MEAN 18.0
@@ -99,6 +101,7 @@ struct _FpiDeviceGoodix55a2
 
   guint          calibration_index;
   guint          calibration_target;
+  guint          calibration_attempts;
   guint16       *calibration_frames;
   gboolean       calibration_cached;
   gboolean       calibration_valid;
@@ -1184,7 +1187,9 @@ open_run_state (FpiSsm *ssm,
           fp_dbg ("GF3206 cached calibration rejected; rebuilding");
           g_clear_error (&error);
           self->calibration_cached = FALSE;
+          self->calibration_index = 0;
           self->calibration_target = GOODIX55A2_CALIBRATION_FRAMES;
+          self->calibration_attempts = 0;
           self->calibration_frames = g_renew (
             guint16, self->calibration_frames,
             GOODIX55A2_CALIBRATION_FRAMES * GOODIX55A2_IMAGE_PIXELS);
@@ -1199,7 +1204,28 @@ open_run_state (FpiSsm *ssm,
       if (!goodix55a2_calibration_is_stable (
             self->calibration_frames, GOODIX55A2_CALIBRATION_FRAMES,
             self->baseline, GOODIX55A2_CALIBRATION_MAX_DEVIATION, &error))
-        goto failure;
+        {
+          if (self->calibration_attempts + 1 <
+              GOODIX55A2_CALIBRATION_MAX_ATTEMPTS)
+            {
+              fp_warn ("GF3206 calibration unstable on attempt %u (%s); "
+                       "retrying in %d ms",
+                       self->calibration_attempts + 1,
+                       error->message,
+                       GOODIX55A2_CALIBRATION_RETRY_SETTLE_MS);
+              g_clear_error (&error);
+              self->calibration_attempts++;
+              self->calibration_index = 0;
+              fpi_ssm_jump_to_state_delayed (
+                ssm, OPEN_CALIBRATION_CAPTURE,
+                GOODIX55A2_CALIBRATION_RETRY_SETTLE_MS);
+              break;
+            }
+
+          fp_warn ("GF3206 calibration failed after %u attempts",
+                   self->calibration_attempts + 1);
+          goto failure;
+        }
       for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
         self->kr_q13[i] = GOODIX55A2_Q13_ONE;
       self->calibration_cached = TRUE;
@@ -1359,6 +1385,7 @@ dev_open (FpImageDevice *device)
   self->led_last_toggle = 0;
   self->calibration_valid = FALSE;
   self->calibration_index = 0;
+  self->calibration_attempts = 0;
   self->calibration_target = self->calibration_cached ?
                              GOODIX55A2_CALIBRATION_VALIDATE_FRAMES :
                              GOODIX55A2_CALIBRATION_FRAMES;

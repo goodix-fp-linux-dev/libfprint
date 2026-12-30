@@ -416,9 +416,13 @@ goodix55a2_calibration_is_stable (const guint16 *frames,
          compare_double);
   if (frame_deviations[frame_count / 2] > maximum_mean_deviation)
     {
-      g_set_error_literal (error, FP_DEVICE_ERROR,
-                           FP_DEVICE_ERROR_DATA_INVALID,
-                           "GF3206 calibration frames are not stable");
+      g_set_error (error, FP_DEVICE_ERROR,
+                   FP_DEVICE_ERROR_DATA_INVALID,
+                   "GF3206 calibration frames are not stable "
+                   "(median deviation %.1f, max %.1f; limit %.1f)",
+                   frame_deviations[frame_count / 2],
+                   frame_deviations[frame_count - 1],
+                   maximum_mean_deviation);
       return FALSE;
     }
 
