@@ -26,6 +26,7 @@
 #define GOODIX55A2_MAX_TRANSFER 32768
 #define GOODIX55A2_USB_TIMEOUT 10000
 #define GOODIX55A2_CAPTURE_INTERVAL_MS 56
+#define GOODIX55A2_LED_BLINK_MS 2000
 #define GOODIX55A2_CALIBRATION_MAX_DEVIATION 24.0
 #define GOODIX55A2_PPMM (500.0 / 25.4)
 
@@ -68,6 +69,14 @@ struct _FpiDeviceGoodix55a2
   FpiImageDeviceState state;
   FpiSsm        *scan_ssm;
   GCancellable  *io_cancellable;
+
+  gboolean       led_available;
+  gboolean       led_active;
+  gboolean       led_started;
+  gboolean       led_orange;
+  gboolean       led_target_orange;
+  gboolean       led_sending;
+  gint64         led_last_toggle;
 
   GByteArray    *rx_buffer;
   GPtrArray     *last_replies;
@@ -169,6 +178,8 @@ static const guint8 reset_payload[] = { 0x05, 0x14 };
 static const guint8 zero_payload[] = { 0x00, 0x00 };
 static const guint8 driver_state_payload[] = { 0x01, 0x00 };
 static const guint8 capture_payload[] = { 0x01, 0x00 };
+static const guint8 led_orange_payload[] = { 0x00, 0x01, 0x32 };
+static const guint8 led_white_payload[] = { 0x01, 0x00, 0x32 };
 
 static GError *
 openssl_error (const char *message)
@@ -1335,6 +1346,13 @@ dev_open (FpImageDevice *device)
 
   g_clear_object (&self->io_cancellable);
   g_byte_array_set_size (self->rx_buffer, 0);
+  self->led_available = TRUE;
+  self->led_active = FALSE;
+  self->led_started = FALSE;
+  self->led_orange = FALSE;
+  self->led_target_orange = FALSE;
+  self->led_sending = FALSE;
+  self->led_last_toggle = 0;
   self->calibration_valid = FALSE;
   self->calibration_index = 0;
   self->calibration_target = self->calibration_cached ?
@@ -1362,6 +1380,9 @@ dev_close (FpImageDevice *device)
   g_slist_free_full (self->swipe_frames, g_free);
   self->swipe_frames = NULL;
   self->swipe_frame_count = 0;
+  self->led_active = FALSE;
+  self->led_started = FALSE;
+  self->led_sending = FALSE;
   self->calibration_valid = FALSE;
   release_interface (self, &error);
   fpi_image_device_close_complete (device, error);
@@ -1420,25 +1441,48 @@ enum scan_states
 {
   SCAN_CAPTURE,
   SCAN_PROCESS,
+  SCAN_LED_SET,
+  SCAN_LED_SET_CHECK,
   SCAN_NUM_STATES,
 };
+
+static gboolean
+scan_led_update_due (FpiDeviceGoodix55a2 *self)
+{
+  if (!self->led_available || !self->led_active)
+    return FALSE;
+  if (self->led_sending)
+    return FALSE;
+  if (!self->led_started)
+    return TRUE;
+
+  return g_get_monotonic_time () - self->led_last_toggle >=
+         (gint64) GOODIX55A2_LED_BLINK_MS * 1000;
+}
 
 static void
 scan_run_state (FpiSsm *ssm,
                 FpDevice *device)
 {
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+  gint state = fpi_ssm_get_cur_state (ssm);
 
   self->scan_delayed = FALSE;
-  if (self->deactivating)
+  if (self->deactivating &&
+      (state == SCAN_CAPTURE || state == SCAN_PROCESS))
     {
       fpi_ssm_mark_completed (ssm);
       return;
     }
 
-  switch (fpi_ssm_get_cur_state (ssm))
+  switch (state)
     {
     case SCAN_CAPTURE:
+      if (scan_led_update_due (self))
+        {
+          fpi_ssm_jump_to_state (ssm, SCAN_LED_SET);
+          break;
+        }
       start_capture (ssm);
       break;
 
@@ -1522,12 +1566,137 @@ scan_run_state (FpiSsm *ssm,
         break;
       }
 
+    case SCAN_LED_SET:
+      self->led_target_orange = !self->led_started || !self->led_orange;
+      self->led_sending = TRUE;
+      start_command (ssm, 0xae,
+                     self->led_target_orange ?
+                       led_orange_payload : led_white_payload,
+                     sizeof (led_orange_payload), 2);
+      break;
+
+    case SCAN_LED_SET_CHECK:
+      {
+        g_autoptr(GError) led_error = NULL;
+
+        self->led_sending = FALSE;
+        if (check_command_replies (self, 0xae, 2, NULL, NULL,
+                                   &led_error))
+          {
+            self->led_started = TRUE;
+            self->led_orange = self->led_target_orange;
+            self->led_last_toggle = g_get_monotonic_time ();
+            fp_dbg ("GF3206 LED set to %s",
+                    self->led_orange ? "orange" : "white");
+          }
+        else
+          {
+            fp_warn ("GF3206 LED command failed (%s); disabling LED control",
+                     led_error->message);
+            self->led_available = FALSE;
+          }
+
+        if (self->deactivating)
+          fpi_ssm_mark_completed (ssm);
+        else
+          jump_to_capture_at_rate (ssm, SCAN_CAPTURE);
+        break;
+      }
+
     default:
       g_assert_not_reached ();
     }
 }
 
 static void start_scan (FpiDeviceGoodix55a2 *self);
+
+enum led_clear_states
+{
+  LED_CLEAR_SEND,
+  LED_CLEAR_CHECK,
+  LED_CLEAR_NUM_STATES,
+};
+
+static void
+led_clear_run_state (FpiSsm *ssm,
+                     FpDevice *device)
+{
+  FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+
+  switch (fpi_ssm_get_cur_state (ssm))
+    {
+    case LED_CLEAR_SEND:
+      self->led_sending = TRUE;
+      self->led_target_orange = FALSE;
+      start_command (ssm, 0xae, led_white_payload,
+                     sizeof (led_white_payload), 2);
+      break;
+
+    case LED_CLEAR_CHECK:
+      {
+        g_autoptr(GError) led_error = NULL;
+
+        self->led_sending = FALSE;
+        if (check_command_replies (self, 0xae, 2, NULL, NULL,
+                                   &led_error))
+          {
+            self->led_orange = FALSE;
+            fp_dbg ("GF3206 LED restored to white");
+          }
+        else
+          {
+            fp_warn ("GF3206 LED clear failed (%s); disabling LED control",
+                     led_error->message);
+            self->led_available = FALSE;
+          }
+        fpi_ssm_next_state (ssm);
+        break;
+      }
+
+    default:
+      g_assert_not_reached ();
+    }
+}
+
+static void
+led_clear_complete (FpiSsm *ssm,
+                    FpDevice *device,
+                    GError *error)
+{
+  FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+
+  if (error)
+    {
+      fp_warn ("GF3206 LED clear failed (%s); disabling LED control",
+               error->message);
+      self->led_available = FALSE;
+      g_clear_error (&error);
+    }
+
+  self->led_sending = FALSE;
+  self->led_started = FALSE;
+  self->led_active = FALSE;
+  fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+}
+
+static void
+clear_led_and_deactivate (FpDevice *device)
+{
+  FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+  FpiSsm *ssm;
+
+  self->led_active = FALSE;
+  if (!self->led_available || !self->led_orange)
+    {
+      self->led_sending = FALSE;
+      self->led_started = FALSE;
+      fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+      return;
+    }
+
+  ssm = fpi_ssm_new (device, led_clear_run_state, LED_CLEAR_NUM_STATES);
+  fpi_ssm_start (ssm, led_clear_complete);
+}
 
 static void
 scan_complete (FpiSsm *ssm,
@@ -1539,11 +1708,21 @@ scan_complete (FpiSsm *ssm,
   self->scan_ssm = NULL;
   self->scan_delayed = FALSE;
 
+  if (self->led_sending)
+    {
+      fp_warn ("GF3206 LED command failed (%s); disabling LED control",
+               error ? error->message : "unknown error");
+      self->led_sending = FALSE;
+      self->led_available = FALSE;
+      self->led_started = FALSE;
+      g_clear_error (&error);
+    }
+
   if (self->deactivating)
     {
       clear_swipe_frames (self);
       g_clear_error (&error);
-      fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+      clear_led_and_deactivate (device);
     }
   else if (error)
     fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
@@ -1579,6 +1758,12 @@ dev_activate (FpImageDevice *device)
     }
 
   self->deactivating = FALSE;
+  self->led_active = TRUE;
+  self->led_started = FALSE;
+  self->led_orange = FALSE;
+  self->led_target_orange = FALSE;
+  self->led_sending = FALSE;
+  self->led_last_toggle = 0;
   g_clear_object (&self->io_cancellable);
   self->io_cancellable = g_cancellable_new ();
   self->finger_on_count = 0;
@@ -1593,6 +1778,7 @@ dev_deactivate (FpImageDevice *device)
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
 
   self->deactivating = TRUE;
+  self->led_active = FALSE;
   clear_swipe_frames (self);
   /* Finish the current command and consume its complete reply before stopping.
    * Cancelling the USB read leaves a TLS image in the endpoint; the next open
@@ -1603,7 +1789,7 @@ dev_deactivate (FpImageDevice *device)
 
   if (!self->scan_ssm)
     {
-      fpi_image_device_deactivate_complete (device, NULL);
+      clear_led_and_deactivate (FP_DEVICE (self));
       return;
     }
 
