@@ -299,12 +299,17 @@ exchange_consume_reply (FpiSsm *ssm)
   if (exchange->replies_received == exchange->reply_count)
     {
       if (self->rx_buffer->len)
-        fpi_ssm_mark_failed (
-          ssm,
-          fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                    "Unexpected data after GF3206 reply"));
-      else
-        fpi_ssm_mark_completed (ssm);
+        {
+          /* Stray data (e.g. a 0xb2 image frame) can arrive after the
+           * expected replies during TLS/scan exchanges. Discard it with a
+           * warning instead of failing the whole exchange; the next command
+           * starts with a clean rx_buffer. */
+          fp_warn ("GF3206: discarding %" G_GSIZE_FORMAT
+                   " unexpected bytes after reply",
+                   self->rx_buffer->len);
+          g_byte_array_set_size (self->rx_buffer, 0);
+        }
+      fpi_ssm_mark_completed (ssm);
     }
   else
     exchange_read_more (ssm);
@@ -1802,6 +1807,27 @@ dev_deactivate (FpImageDevice *device)
 }
 
 static void
+dev_cancel (FpDevice *device)
+{
+  FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+
+  /* Release an in-progress scan at the next frame boundary. Do not cancel
+   * io_cancellable mid-USB-transfer: that leaves a TLS image in the endpoint
+   * and can wedge the device on re-open (see dev_deactivate). scan_run_state
+   * observes deactivating and completes the scan SSM cleanly. */
+  self->deactivating = TRUE;
+  self->led_active = FALSE;
+  clear_swipe_frames (self);
+
+  if (self->scan_ssm && self->scan_delayed)
+    {
+      fpi_ssm_cancel_delayed_state_change (self->scan_ssm);
+      self->scan_delayed = FALSE;
+      fpi_ssm_mark_completed (self->scan_ssm);
+    }
+}
+
+static void
 dev_change_state (FpImageDevice *device,
                   FpiImageDeviceState state)
 {
@@ -1885,6 +1911,7 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
+  device_class->cancel = dev_cancel;
 
   image_class->img_width = GOODIX55A2_ASSEMBLED_WIDTH;
   image_class->img_height = -1;
