@@ -23,6 +23,7 @@
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
 #include "fpi-log.h"
+#include "fp-image-device-private.h"
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -1444,6 +1445,34 @@ append_swipe_frame (FpiDeviceGoodix55a2 *self)
 }
 
 static void
+goodix55a2_debug_dump_image (FpImage *image)
+{
+  static guint dump_index = 0;
+  const gchar *dir = g_getenv ("GOODIX55A2_DUMP_DIR");
+  g_autoptr(GByteArray) buf = NULL;
+  g_autofree gchar *path = NULL;
+  const guchar *data;
+  gsize data_len = 0;
+  gchar header[64];
+  gint header_len;
+
+  if (!dir || !image)
+    return;
+
+  data = fp_image_get_data (image, &data_len);
+  header_len = g_snprintf (header, sizeof (header), "P5\n%u %u\n255\n",
+                           fp_image_get_width (image),
+                           fp_image_get_height (image));
+  buf = g_byte_array_new ();
+  g_byte_array_append (buf, (const guint8 *) header, header_len);
+  g_byte_array_append (buf, data, data_len);
+
+  path = g_strdup_printf ("%s/swipe_%02u.pgm", dir, dump_index++);
+  if (g_file_set_contents (path, (const gchar *) buf->data, buf->len, NULL))
+    fp_dbg ("GF3206 dumped swipe image to %s", path);
+}
+
+static void
 submit_swipe (FpiDeviceGoodix55a2 *self)
 {
   g_autoptr(FpImage) image = NULL;
@@ -1467,6 +1496,7 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
 
   fp_dbg ("GF3206 assembled %u frames into %ux%u",
           frame_count, image->width, image->height);
+  goodix55a2_debug_dump_image (image);
   image->ppmm = GOODIX55A2_PPMM;
   image->flags |= FPI_IMAGE_PARTIAL;
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
@@ -1850,22 +1880,25 @@ dev_deactivate (FpImageDevice *device)
 static void
 dev_cancel (FpDevice *device)
 {
-  FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
+  FpImageDevice *image_device = FP_IMAGE_DEVICE (device);
 
-  /* Release an in-progress scan at the next frame boundary. Do not cancel
-   * io_cancellable mid-USB-transfer: that leaves a TLS image in the endpoint
-   * and can wedge the device on re-open (see dev_deactivate). scan_run_state
-   * observes deactivating and completes the scan SSM cleanly. */
-  self->deactivating = TRUE;
-  self->led_active = FALSE;
-  clear_swipe_frames (self);
-
-  if (self->scan_ssm && self->scan_delayed)
-    {
-      fpi_ssm_cancel_delayed_state_change (self->scan_ssm);
-      self->scan_delayed = FALSE;
-      fpi_ssm_mark_completed (self->scan_ssm);
-    }
+  /* Cancellation stops the current enroll/verify action, which for an image
+   * device means tearing down the capture session. Go through the image
+   * device core so it performs the valid AWAIT/CAPTURE -> DEACTIVATING
+   * transition and invokes dev_deactivate(); the scan SSM then stops at the
+   * next frame boundary and scan_complete() restores the LED and calls
+   * deactivate_complete().
+   *
+   * We deliberately do not cancel io_cancellable mid-USB-transfer: doing so
+   * leaves a decrypted TLS image in the endpoint that can be mis-parsed as a
+   * firmware reply on the next open (see dev_deactivate). Finishing the
+   * current frame (~45 ms) is bounded by the USB timeout.
+   *
+   * Calling deactivate_complete() directly from here would be wrong: the core
+   * state is still CAPTURE, so its state assertion fails and the device stays
+   * claimed. fpi_image_device_deactivate() is a no-op unless the image device
+   * is active, and is idempotent if the core is already deactivating. */
+  fpi_image_device_deactivate (image_device, TRUE);
 }
 
 static void
