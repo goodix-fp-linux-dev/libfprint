@@ -13,6 +13,7 @@
 
 #include "drivers_api.h"
 #include "goodix55a2.h"
+#include "goodix55a2-secrets.h"
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -87,6 +88,9 @@ struct _FpiDeviceGoodix55a2
   BIO           *rbio;
   BIO           *wbio;
   gboolean       tls_ready;
+  guint8         tls_psk[GOODIX55A2_PSK_LEN];
+  guint8         expected_pmk_hash[GOODIX55A2_PSK_LEN];
+  gboolean       psk_custom;
 
   guint          calibration_index;
   guint          calibration_target;
@@ -112,38 +116,11 @@ G_DEFINE_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
                FP_TYPE_IMAGE_DEVICE)
 
 static const guint8 expected_firmware[] = "GF3206_RTSEC_APP_10056";
-static const guint8 tls_psk[32] = { 0 };
-static const guint8 expected_pmk_hash[] = {
-  0x81, 0xb8, 0xff, 0x49, 0x06, 0x12, 0x02, 0x2a,
-  0x12, 0x1a, 0x94, 0x49, 0xee, 0x3a, 0xad, 0x27,
-  0x92, 0xf3, 0x2b, 0x9f, 0x31, 0x41, 0x18, 0x2c,
-  0xd0, 0x10, 0x19, 0x94, 0x5e, 0xe5, 0x03, 0x61,
-};
 
 static const guint8 nop_payload[] = { 0x00, 0x00, 0x00, 0x00 };
 static const guint8 firmware_payload[] = { 0x00, 0x00 };
 static const guint8 pmk_query_payload[] = {
   0x07, 0x00, 0x02, 0xbb, 0x00, 0x00, 0x00, 0x00,
-};
-static const guint8 psk_id_payload[] = {
-  0x02, 0x00, 0x01, 0xbb, 0x0e, 0x00, 0x00, 0x00,
-  0x41, 0x41, 0x41, 0x41, 0x42, 0x42, 0x42, 0x42,
-  0x43, 0x43, 0x43, 0x43, 0x44, 0x44,
-};
-static const guint8 psk_payload[] = {
-  0x03, 0x00, 0x01, 0xbb, 0x60, 0x00, 0x00, 0x00,
-  0xec, 0x35, 0xae, 0x3a, 0xbb, 0x45, 0xed, 0x3f,
-  0x12, 0xc4, 0x75, 0x1f, 0x1e, 0x5c, 0x2c, 0xc0,
-  0x5b, 0x3c, 0x54, 0x52, 0xe9, 0x10, 0x4d, 0x9f,
-  0x2a, 0x31, 0x18, 0x64, 0x4f, 0x37, 0xa0, 0x4b,
-  0x6f, 0xd6, 0x6b, 0x1d, 0x97, 0xcf, 0x80, 0xf1,
-  0x34, 0x5f, 0x76, 0xc8, 0x4f, 0x03, 0xff, 0x30,
-  0xbb, 0x51, 0xbf, 0x30, 0x8f, 0x2a, 0x98, 0x75,
-  0xc4, 0x1e, 0x65, 0x92, 0xcd, 0x2a, 0x2f, 0x9e,
-  0x60, 0x80, 0x9b, 0x17, 0xb5, 0x31, 0x60, 0x37,
-  0xb6, 0x9b, 0xb2, 0xfa, 0x5d, 0x4c, 0x8a, 0xc3,
-  0x1e, 0xdb, 0x33, 0x94, 0x04, 0x6e, 0xc0, 0x6b,
-  0xbd, 0xac, 0xc5, 0x7d, 0xa6, 0xa7, 0x56, 0xc5,
 };
 static const guint8 chip_config[] = {
   0x30, 0x11, 0x60, 0x71, 0x2c, 0x9d, 0x2c, 0xc9, 0x1c, 0xe5, 0x18, 0xfd,
@@ -494,12 +471,15 @@ psk_server_cb (SSL                *ssl,
                unsigned char      *psk,
                unsigned int        max_psk_len)
 {
-  if (g_strcmp0 (identity, "Client_identity") != 0 ||
-      max_psk_len < sizeof (tls_psk))
+  FpiDeviceGoodix55a2 *self;
+
+  self = SSL_CTX_get_app_data (SSL_get_SSL_CTX (ssl));
+  if (!self || g_strcmp0 (identity, "Client_identity") != 0 ||
+      max_psk_len < GOODIX55A2_PSK_LEN)
     return 0;
 
-  memcpy (psk, tls_psk, sizeof (tls_psk));
-  return sizeof (tls_psk);
+  memcpy (psk, self->tls_psk, GOODIX55A2_PSK_LEN);
+  return GOODIX55A2_PSK_LEN;
 }
 
 static void
@@ -535,6 +515,7 @@ tls_prepare (FpiDeviceGoodix55a2 *self,
       !SSL_CTX_set_cipher_list (self->ssl_ctx,
                                 "PSK-AES128-CBC-SHA256"))
     goto failure;
+  SSL_CTX_set_app_data (self->ssl_ctx, self);
   SSL_CTX_set_psk_server_callback (self->ssl_ctx, psk_server_cb);
 
   self->ssl = SSL_new (self->ssl_ctx);
@@ -853,10 +834,6 @@ enum open_states
   OPEN_FIRMWARE_CHECK,
   OPEN_PMK_SEND,
   OPEN_PMK_CHECK,
-  OPEN_PSK_ID_SEND,
-  OPEN_PSK_ID_CHECK,
-  OPEN_PSK_SEND,
-  OPEN_PSK_CHECK,
   OPEN_RESET_SEND,
   OPEN_RESET_CHECK,
   OPEN_OTP_SEND,
@@ -973,54 +950,45 @@ open_run_state (FpiSsm *ssm,
 
     case OPEN_PMK_CHECK:
       {
-        static const guint8 prefix[] = {
-          0x00, 0x07, 0x00, 0x02, 0xbb, 0x20, 0x00, 0x00, 0x00,
-        };
         const guint8 *payload;
         gsize payload_len;
+        gboolean psk_matches;
 
         if (!check_command_replies (self, 0xe4, 2,
                                     &payload, &payload_len, &error))
           goto failure;
-        if (payload_len != sizeof (prefix) + sizeof (expected_pmk_hash) ||
-            memcmp (payload, prefix, sizeof (prefix)) != 0)
+
+        /* Never rewrite the sensor PSK here: either it already holds
+         * the selected PSK (zero, or the one from the key file), or
+         * opening fails and provisioning/Windows-PSK recovery is left
+         * to the explicit one-time tools. */
+        psk_matches = goodix55a2_check_pmk_hash (payload, payload_len,
+                                                 self->expected_pmk_hash,
+                                                 &error);
+        if (error)
+          goto failure;
+        if (!psk_matches)
           {
-            g_set_error_literal (&error, FP_DEVICE_ERROR,
-                                 FP_DEVICE_ERROR_PROTO,
-                                 "Invalid GF3206 PMK query response");
+            if (self->psk_custom)
+              g_set_error_literal (
+                &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
+                "GF3206 sensor PSK does not match the key file; the "
+                "sensor may have been re-paired by Windows - re-run "
+                "the Windows PSK recovery tool");
+            else
+              g_set_error (&error, FP_DEVICE_ERROR,
+                           FP_DEVICE_ERROR_NOT_SUPPORTED,
+                           "GF3206 sensor is not provisioned with the "
+                           "zero PSK; provision it once with the "
+                           "provisioning tool or supply the Windows "
+                           "PSK via %s (default %s)",
+                           GOODIX55A2_PSK_FILE_ENV,
+                           GOODIX55A2_PSK_FILE_DEFAULT);
             goto failure;
           }
-
-        if (memcmp (payload + sizeof (prefix), expected_pmk_hash,
-                    sizeof (expected_pmk_hash)) == 0)
-          fpi_ssm_jump_to_state (ssm, OPEN_RESET_SEND);
-        else
-          {
-            fp_warn ("GF3206 PMK differs; provisioning the PoC PSK");
-            fpi_ssm_next_state (ssm);
-          }
+        fpi_ssm_next_state (ssm);
         break;
       }
-
-    case OPEN_PSK_ID_SEND:
-      start_command (ssm, 0xe0, psk_id_payload, sizeof (psk_id_payload), 2);
-      break;
-
-    case OPEN_PSK_ID_CHECK:
-      if (!check_command_replies (self, 0xe0, 2, NULL, NULL, &error))
-        goto failure;
-      fpi_ssm_next_state (ssm);
-      break;
-
-    case OPEN_PSK_SEND:
-      start_command (ssm, 0xe0, psk_payload, sizeof (psk_payload), 2);
-      break;
-
-    case OPEN_PSK_CHECK:
-      if (!check_command_replies (self, 0xe0, 2, NULL, NULL, &error))
-        goto failure;
-      fpi_ssm_next_state (ssm);
-      break;
 
     case OPEN_TLS_PREPARE:
       if (!tls_prepare (self, &error))
@@ -1336,7 +1304,22 @@ dev_open (FpImageDevice *device)
 {
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
   g_autoptr(GError) error = NULL;
+  const char *psk_file_env;
+  gboolean explicit_psk_file;
   FpiSsm *ssm;
+
+  psk_file_env = g_getenv (GOODIX55A2_PSK_FILE_ENV);
+  explicit_psk_file = psk_file_env != NULL && *psk_file_env != '\0';
+  if (!goodix55a2_psk_select (explicit_psk_file ? psk_file_env :
+                                                  GOODIX55A2_PSK_FILE_DEFAULT,
+                              explicit_psk_file,
+                              self->tls_psk, self->expected_pmk_hash,
+                              &self->psk_custom, &error))
+    {
+      fpi_image_device_open_complete (device,
+                                      g_steal_pointer (&error));
+      return;
+    }
 
   if (!claim_and_validate_interface (self, &error))
     {
@@ -1374,6 +1357,7 @@ dev_close (FpImageDevice *device)
   GError *error = NULL;
 
   tls_clear (self);
+  explicit_bzero (self->tls_psk, sizeof (self->tls_psk));
   g_clear_object (&self->io_cancellable);
   g_byte_array_set_size (self->rx_buffer, 0);
   g_clear_pointer (&self->last_replies, g_ptr_array_unref);

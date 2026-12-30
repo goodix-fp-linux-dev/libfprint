@@ -12,6 +12,7 @@
 #include <glib.h>
 
 #include "drivers/goodix55a2.h"
+#include "drivers/goodix55a2-secrets.h"
 #include "fp-device.h"
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -406,6 +407,124 @@ test_normalize (void)
                           GOODIX55A2_IMAGE_WIDTH - 2], ==, 255);
 }
 
+
+static void
+test_psk_load_and_select (void)
+{
+  g_autofree char *dir = g_dir_make_tmp ("goodix55a2-psk-XXXXXX", NULL);
+  g_autofree char *path = g_build_filename (dir, "psk.hex", NULL);
+  g_autofree char *missing = g_build_filename (dir, "missing.hex", NULL);
+  guint8 psk[GOODIX55A2_PSK_LEN];
+  guint8 hash[GOODIX55A2_PSK_LEN];
+  guint8 loaded_psk[GOODIX55A2_PSK_LEN];
+  guint8 loaded_hash[GOODIX55A2_PSK_LEN];
+  gboolean custom = TRUE;
+  g_autoptr(GError) error = NULL;
+
+  for (guint i = 0; i < GOODIX55A2_PSK_LEN; i++)
+    {
+      psk[i] = (guint8) i;
+      hash[i] = (guint8) (0xa0 + i);
+    }
+
+  /* A valid two-line key file loads verbatim and selects as custom. */
+  {
+    g_autofree char *psk_hex = g_strdup_printf (
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x",
+        psk[0], psk[1], psk[2], psk[3], psk[4], psk[5], psk[6], psk[7],
+        psk[8], psk[9], psk[10], psk[11], psk[12], psk[13], psk[14],
+        psk[15], psk[16], psk[17], psk[18], psk[19], psk[20], psk[21],
+        psk[22], psk[23], psk[24], psk[25], psk[26], psk[27], psk[28],
+        psk[29], psk[30], psk[31]);
+    g_autofree char *hash_hex = g_strdup_printf (
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x"
+        "%02x%02x%02x%02x%02x%02x%02x%02x",
+        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6],
+        hash[7], hash[8], hash[9], hash[10], hash[11], hash[12],
+        hash[13], hash[14], hash[15], hash[16], hash[17], hash[18],
+        hash[19], hash[20], hash[21], hash[22], hash[23], hash[24],
+        hash[25], hash[26], hash[27], hash[28], hash[29], hash[30],
+        hash[31]);
+    g_autofree char *contents = g_strdup_printf ("%s\n%s\n",
+                                                 psk_hex, hash_hex);
+
+    g_assert_true (g_file_set_contents (path, contents, -1, &error));
+  }
+  g_assert_true (goodix55a2_psk_load_file (path, loaded_psk,
+                                           loaded_hash, &error));
+  g_assert_no_error (error);
+  g_assert_cmpmem (loaded_psk, sizeof (loaded_psk), psk, sizeof (psk));
+  g_assert_cmpmem (loaded_hash, sizeof (loaded_hash), hash, sizeof (hash));
+
+  memset (loaded_psk, 0xff, sizeof (loaded_psk));
+  g_assert_true (goodix55a2_psk_select (path, TRUE, loaded_psk,
+                                        loaded_hash, &custom, &error));
+  g_assert_no_error (error);
+  g_assert_true (custom);
+  g_assert_cmpmem (loaded_psk, sizeof (loaded_psk), psk, sizeof (psk));
+
+  /* Malformed files are rejected. */
+  g_assert_true (g_file_set_contents (path, "abcd\n", -1, &error));
+  g_assert_false (goodix55a2_psk_load_file (path, loaded_psk,
+                                            loaded_hash, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+
+  /* A missing default path selects the zero PSK without an error. */
+  g_assert_true (goodix55a2_psk_select (missing, FALSE, loaded_psk,
+                                        loaded_hash, &custom, &error));
+  g_assert_no_error (error);
+  g_assert_false (custom);
+  g_assert_cmpmem (loaded_psk, sizeof (loaded_psk),
+                   (const guint8 [GOODIX55A2_PSK_LEN]) { 0 },
+                   GOODIX55A2_PSK_LEN);
+  g_assert_cmpmem (loaded_hash, sizeof (loaded_hash),
+                   goodix55a2_zero_psk_hash (), GOODIX55A2_PSK_LEN);
+
+  /* An explicitly named missing path must fail. */
+  g_assert_false (goodix55a2_psk_select (missing, TRUE, loaded_psk,
+                                         loaded_hash, &custom, &error));
+  g_assert_nonnull (error);
+}
+
+static void
+test_pmk_hash_check (void)
+{
+  static const guint8 prefix[] = {
+    0x00, 0x07, 0x00, 0x02, 0xbb, 0x20, 0x00, 0x00, 0x00,
+  };
+  guint8 payload[sizeof (prefix) + GOODIX55A2_PSK_LEN];
+  g_autoptr(GError) error = NULL;
+
+  memcpy (payload, prefix, sizeof (prefix));
+  memcpy (payload + sizeof (prefix), goodix55a2_zero_psk_hash (),
+          GOODIX55A2_PSK_LEN);
+
+  g_assert_true (goodix55a2_check_pmk_hash (payload, sizeof (payload),
+                                            goodix55a2_zero_psk_hash (),
+                                            &error));
+  g_assert_no_error (error);
+
+  /* A different hash mismatches without an error. */
+  payload[sizeof (prefix)] ^= 0xff;
+  g_assert_false (goodix55a2_check_pmk_hash (payload, sizeof (payload),
+                                             goodix55a2_zero_psk_hash (),
+                                             &error));
+  g_assert_no_error (error);
+
+  /* A malformed reply is an error. */
+  g_assert_false (goodix55a2_check_pmk_hash (payload,
+                                             sizeof (payload) - 1,
+                                             goodix55a2_zero_psk_hash (),
+                                             &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -428,6 +547,8 @@ main (int argc, char *argv[])
                    test_cached_calibration_validation);
   g_test_add_func ("/goodix55a2/image/normalize", test_normalize);
   g_test_add_func ("/goodix55a2/image/real-fixture", test_real_fixture);
+  g_test_add_func ("/goodix55a2/psk/load-and-select", test_psk_load_and_select);
+  g_test_add_func ("/goodix55a2/psk/pmk-hash-check", test_pmk_hash_check);
 
   return g_test_run ();
 }

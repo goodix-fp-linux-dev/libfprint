@@ -197,6 +197,7 @@ foreach test_name: unit_tests
     test_extra_sources = []
     if test_name == 'goodix55a2'
         test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix55a2-secrets.c'
     endif
     test_exe = executable(basename,
         sources: [basename + '.c', test_config_h] + test_extra_sources,

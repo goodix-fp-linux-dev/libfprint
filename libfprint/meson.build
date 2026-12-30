@@ -140,7 +140,8 @@ driver_sources = {
     'goodixmoc' :
         [ 'drivers/goodixmoc/goodix.c', 'drivers/goodixmoc/goodix_proto.c' ],
     'goodix55a2' :
-        [ 'drivers/goodix55a2.c', 'drivers/goodix55a2-image.c' ],
+        [ 'drivers/goodix55a2.c', 'drivers/goodix55a2-image.c',
+          'drivers/goodix55a2-secrets.c' ],
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],
 }
