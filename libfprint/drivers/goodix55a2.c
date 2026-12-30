@@ -46,11 +46,7 @@
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
 #define GOODIX55A2_MIN_SWIPE_FRAMES 7
-/* Frames overlap heavily once the border rows are excluded: each capture
- * contributes only ~10-15 new rows, so a full ~20 mm swipe needs several
- * dozen frames. This is a safety cap, not the normal end condition (the
- * finger-off detector ends a swipe first). */
-#define GOODIX55A2_MAX_SWIPE_FRAMES 64
+#define GOODIX55A2_MAX_SWIPE_FRAMES 15
 #define GOODIX55A2_MIN_SWIPE_HEIGHT 176
 
 typedef struct
@@ -1985,6 +1981,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
+  /* The driver polls frames continuously while waiting for a touch, which
+   * keeps the core's duty-cycle temperature estimate high even when the user
+   * is not swiping. The reference bridge/TOD driver disables this model for
+   * the same reason; the sensor itself does not need host thermal throttling. */
+  device_class->temp_hot_seconds = -1;
   device_class->cancel = dev_cancel;
 
   image_class->img_width = GOODIX55A2_ASSEMBLED_WIDTH;

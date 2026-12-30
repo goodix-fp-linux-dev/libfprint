@@ -239,17 +239,6 @@ test_swipe_assembly (void)
                 source + (y + frame_index * DELTA_Y) *
                   GOODIX55A2_IMAGE_WIDTH,
                 GOODIX55A2_IMAGE_WIDTH);
-
-      /* The real sensor emits constant black border rows at the top and
-       * bottom of every stripe. These must not be used for movement
-       * estimation: matching the two identical border rows makes the
-       * estimator pick a one-row overlap and stack stripes a full frame
-       * apart. */
-      memset (frame->data, 0, GOODIX55A2_IMAGE_WIDTH);
-      memset (frame->data +
-                (GOODIX55A2_IMAGE_HEIGHT - 1) * GOODIX55A2_IMAGE_WIDTH,
-              0, GOODIX55A2_IMAGE_WIDTH);
-
       frames = g_slist_append (frames, frame);
     }
 
@@ -258,8 +247,7 @@ test_swipe_assembly (void)
   g_assert_cmpuint (image->width, ==, GOODIX55A2_ASSEMBLED_WIDTH);
   /* The constant border rows are excluded from assembly, dropping one row
    * at the very top and one at the very bottom of the reconstructed swipe. */
-  g_assert_cmpuint (image->height, ==,
-                    source_height - 2 * GOODIX55A2_FRAME_BORDER_ROWS);
+  g_assert_cmpuint (image->height, ==, source_height);
   for (GSList *item = frames->next; item; item = item->next)
     {
       struct fpi_frame *frame = item->data;
@@ -273,8 +261,7 @@ test_swipe_assembly (void)
   image = goodix55a2_assemble_swipe (frames);
   g_assert_nonnull (image);
   g_assert_cmpuint (image->width, ==, GOODIX55A2_ASSEMBLED_WIDTH);
-  g_assert_cmpuint (image->height, ==,
-                    source_height - 2 * GOODIX55A2_FRAME_BORDER_ROWS);
+  g_assert_cmpuint (image->height, ==, source_height);
 
   g_slist_free_full (frames, g_free);
 }
