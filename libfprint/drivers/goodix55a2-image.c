@@ -543,15 +543,25 @@ swipe_get_pixel (struct fpi_frame_asmbl_ctx *ctx,
                  unsigned int                x,
                  unsigned int                y)
 {
-  return frame->data[y * ctx->frame_width + x];
+  /* Each 176x54 stripe carries a one-pixel black border on every side.
+   * Feeding the constant top/bottom rows to the movement estimator makes it
+   * match the two identical border rows at a one-row overlap, so every
+   * stripe is stacked a full frame apart (degenerate dy == frame_height - 1)
+   * with visible seams. The context exposes only the interior pixels; map
+   * them back to the full frame here. */
+  return frame->data[(y + GOODIX55A2_FRAME_BORDER_ROWS) *
+                       GOODIX55A2_IMAGE_WIDTH +
+                     (x + GOODIX55A2_FRAME_BORDER_ROWS)];
 }
 
 FpImage *
 goodix55a2_assemble_swipe (GSList *frames)
 {
   struct fpi_frame_asmbl_ctx context = {
-    .frame_width = GOODIX55A2_IMAGE_WIDTH,
-    .frame_height = GOODIX55A2_IMAGE_HEIGHT,
+    .frame_width = GOODIX55A2_IMAGE_WIDTH -
+                   2 * GOODIX55A2_FRAME_BORDER_ROWS,
+    .frame_height = GOODIX55A2_IMAGE_HEIGHT -
+                    2 * GOODIX55A2_FRAME_BORDER_ROWS,
     .image_width = GOODIX55A2_ASSEMBLED_WIDTH,
     .get_pixel = swipe_get_pixel,
   };
