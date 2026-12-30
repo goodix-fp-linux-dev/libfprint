@@ -7,6 +7,11 @@
  * modify it under the terms of the GNU Lesser General Public
  * License as published by the Free Software Foundation; either
  * version 2.1 of the License, or (at your option) any later version.
+ *
+ * Protocol, command set, config/OTP calibration, and image/frame format
+ * reverse-engineered from the Goodix GF3206 (27c6:55a2) by the community
+ * projects goodix-fp-dump and tlambertz/goodix-fingerprint-reversing, and
+ * validated against the mfat/goodix-55a2-linux out-of-tree bridge driver.
  */
 
 #define FP_COMPONENT "goodix55a2"
