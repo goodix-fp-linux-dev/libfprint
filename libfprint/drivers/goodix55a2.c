@@ -33,7 +33,6 @@
 #define GOODIX55A2_MAX_TRANSFER 32768
 #define GOODIX55A2_USB_TIMEOUT 3000
 #define GOODIX55A2_CAPTURE_INTERVAL_MS 30
-#define GOODIX55A2_LED_BLINK_MS 2000
 #define GOODIX55A2_CALIBRATION_MAX_DEVIATION 24.0
 #define GOODIX55A2_CALIBRATION_MAX_ATTEMPTS 3
 #define GOODIX55A2_CALIBRATION_RETRY_SETTLE_MS 120
@@ -164,7 +163,10 @@ static const guint8 reset_payload[] = { 0x05, 0x14 };
 static const guint8 zero_payload[] = { 0x00, 0x00 };
 static const guint8 driver_state_payload[] = { 0x01, 0x00 };
 static const guint8 capture_payload[] = { 0x01, 0x00 };
-static const guint8 led_orange_payload[] = { 0x00, 0x01, 0x32 };
+/* 00 00 32: firmware LED mode "near orange, side off" - three orange blinks
+ * followed by steady orange for the duration of the capture session. The
+ * pattern runs in firmware after this single command is acknowledged. */
+static const guint8 led_pattern_payload[] = { 0x00, 0x00, 0x32 };
 static const guint8 led_white_payload[] = { 0x01, 0x00, 0x32 };
 
 static GError *
@@ -1515,11 +1517,9 @@ scan_led_update_due (FpiDeviceGoodix55a2 *self)
     return FALSE;
   if (self->led_sending)
     return FALSE;
-  if (!self->led_started)
-    return TRUE;
-
-  return g_get_monotonic_time () - self->led_last_toggle >=
-         (gint64) GOODIX55A2_LED_BLINK_MS * 1000;
+  /* The firmware runs the triple-blink-then-solid-orange pattern itself from a
+   * single 00 00 32 command, so it is sent exactly once per session. */
+  return !self->led_started;
 }
 
 static void
@@ -1639,12 +1639,11 @@ scan_run_state (FpiSsm *ssm,
       }
 
     case SCAN_LED_SET:
-      self->led_target_orange = !self->led_started || !self->led_orange;
+      /* One-shot firmware pattern: 3 orange blinks then solid orange. */
+      self->led_target_orange = TRUE;
       self->led_sending = TRUE;
-      start_command (ssm, 0xae,
-                     self->led_target_orange ?
-                       led_orange_payload : led_white_payload,
-                     sizeof (led_orange_payload), 2);
+      start_command (ssm, 0xae, led_pattern_payload,
+                     sizeof (led_pattern_payload), 2);
       break;
 
     case SCAN_LED_SET_CHECK:
