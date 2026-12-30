@@ -30,8 +30,8 @@
 #include <string.h>
 
 #define GOODIX55A2_MAX_TRANSFER 32768
-#define GOODIX55A2_USB_TIMEOUT 10000
-#define GOODIX55A2_CAPTURE_INTERVAL_MS 56
+#define GOODIX55A2_USB_TIMEOUT 3000
+#define GOODIX55A2_CAPTURE_INTERVAL_MS 30
 #define GOODIX55A2_LED_BLINK_MS 2000
 #define GOODIX55A2_CALIBRATION_MAX_DEVIATION 24.0
 #define GOODIX55A2_PPMM (500.0 / 25.4)
@@ -43,7 +43,7 @@
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
 #define GOODIX55A2_MIN_SWIPE_FRAMES 7
-#define GOODIX55A2_MAX_SWIPE_FRAMES 30
+#define GOODIX55A2_MAX_SWIPE_FRAMES 15
 #define GOODIX55A2_MIN_SWIPE_HEIGHT 176
 
 typedef struct
@@ -207,11 +207,15 @@ exchange_write_cb (FpiUsbTransfer *transfer,
 
   if (error)
     {
+      /* A timed-out/failed write can leave partial bytes in rx_buffer.
+       * Clear it so the next command doesn't glue stale data onto its reply. */
+      g_byte_array_set_size (self->rx_buffer, 0);
       fpi_ssm_mark_failed (transfer->ssm, error);
       return;
     }
   if (transfer->actual_length != transfer->length)
     {
+      g_byte_array_set_size (self->rx_buffer, 0);
       fpi_ssm_mark_failed (
         transfer->ssm,
         fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
@@ -318,11 +322,18 @@ exchange_read_cb (FpiUsbTransfer *transfer,
 
   if (error)
     {
+      /* A timed-out/failed exchange can leave partial bytes in rx_buffer.
+       * Clear it so the next command doesn't glue stale data onto its reply,
+       * which previously caused "Unknown Goodix reply type" / "Oversized"
+       * replies and the "Deactivating image device while it is not idle"
+       * wedge on re-open. */
+      g_byte_array_set_size (self->rx_buffer, 0);
       fpi_ssm_mark_failed (transfer->ssm, error);
       return;
     }
   if (transfer->actual_length <= 0)
     {
+      g_byte_array_set_size (self->rx_buffer, 0);
       fpi_ssm_mark_failed (transfer->ssm,
                            fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
                                                      "Empty Goodix USB reply"));
