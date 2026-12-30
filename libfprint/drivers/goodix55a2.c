@@ -45,7 +45,11 @@
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
 #define GOODIX55A2_MIN_SWIPE_FRAMES 7
-#define GOODIX55A2_MAX_SWIPE_FRAMES 15
+/* Frames overlap heavily once the border rows are excluded: each capture
+ * contributes only ~10-15 new rows, so a full ~20 mm swipe needs several
+ * dozen frames. This is a safety cap, not the normal end condition (the
+ * finger-off detector ends a swipe first). */
+#define GOODIX55A2_MAX_SWIPE_FRAMES 64
 #define GOODIX55A2_MIN_SWIPE_HEIGHT 176
 
 typedef struct
@@ -1567,7 +1571,17 @@ scan_run_state (FpiSsm *ssm,
               }
 
             if (self->swipe_frame_count >= GOODIX55A2_MAX_SWIPE_FRAMES)
-              submit_swipe (self);
+              {
+                /* Safety cap for an unusually long/slow swipe. Submit the
+                 * assembled image and end this scan just like finger-off;
+                 * otherwise we would keep capturing the same gesture and
+                 * submit a second image when the finger finally lifts,
+                 * which races action teardown and produces the
+                 * "deactivating while not idle" / VerifyStop timeout. */
+                submit_swipe (self);
+                fpi_ssm_mark_completed (ssm);
+                return;
+              }
           }
 
         if (self->state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF)
