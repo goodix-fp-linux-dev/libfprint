@@ -152,6 +152,7 @@ unit_tests = [
     'fpi-device',
     'fpi-ssm',
     'fpi-assembling',
+    'goodix55a2',
 ]
 
 if 'virtual_image' in drivers
@@ -193,8 +194,12 @@ foreach test_name: unit_tests
     endif
 
     basename = 'test-' + test_name
+    test_extra_sources = []
+    if test_name == 'goodix55a2'
+        test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
+    endif
     test_exe = executable(basename,
-        sources: [basename + '.c', test_config_h],
+        sources: [basename + '.c', test_config_h] + test_extra_sources,
         dependencies: [ libfprint_private_dep ] + extra_deps,
         c_args: common_cflags,
         link_with: test_utils,

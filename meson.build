@@ -158,6 +158,7 @@ driver_helper_mapping = {
     'aes4000' : [ 'aeslib', 'aes3k' ],
     'uru4000' : [ 'nss' ],
     'elanspi' : [ 'udev' ],
+    'goodix55a2' : [ 'openssl' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
@@ -220,6 +221,12 @@ foreach i : driver_helpers
         endif
 
         optional_deps += nss_dep
+    elif i == 'openssl'
+        openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
+        if not openssl_dep.found()
+            error('OpenSSL is required for @0@'.format(driver))
+        endif
+        optional_deps += openssl_dep
     elif i == 'udev'
         install_udev_rules = true
 
