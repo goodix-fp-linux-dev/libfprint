@@ -1990,6 +1990,12 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
 
   image_class->img_width = GOODIX55A2_ASSEMBLED_WIDTH;
   image_class->img_height = -1;
+  /* The generic bozorth3 threshold of 40 is too high for the narrow 176x54
+   * strips: genuine swipes on this unit score roughly 26-35 (the best of the
+   * five enrolled samples is what matters), while poor/partial swipes score
+   * 0-14. The sibling Goodix TLS driver goodix511 uses 24 for the same sensor
+   * family; use that so valid swipes match and weak ones still retry. */
+  image_class->bz3_threshold = 24;
   image_class->img_open = dev_open;
   image_class->img_close = dev_close;
   image_class->activate = dev_activate;
