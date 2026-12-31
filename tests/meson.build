@@ -204,6 +204,8 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+        # 55x4 pipeline constants/geometry (profile data only).
+        test_extra_sources += '../libfprint/drivers/goodix55x4-profile.c'
 
         # Verbatim community goodixtls framing encoder for equivalence KATs.
         test_extra_sources += 'goodix_proto_ref.c'

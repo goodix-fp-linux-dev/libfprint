@@ -386,31 +386,51 @@ goodix_tls_image_crop_stripe_u16 (const GoodixTlsImageGeometry *geom,
                                   const guint16 *src,
                                   guint8        *stripe)
 {
-  for (guint y = 0; y < geom->stripe_height; y++)
-    for (guint x = 0; x < geom->stripe_width; x++)
+  /* The crop rect in source coordinates is stripe_height wide x
+   * stripe_width tall when transposed (55x4: 48 wide x 168 tall) and
+   * stripe_width wide x stripe_height tall otherwise (55a2: 168x48).
+   * The output stripe is always stripe_width wide x stripe_height tall;
+   * the transposed case swaps source row/column axes. */
+  guint rows = geom->stripe_transpose ? geom->stripe_width
+                                      : geom->stripe_height;
+  guint cols = geom->stripe_transpose ? geom->stripe_height
+                                      : geom->stripe_width;
+
+  for (guint r = 0; r < rows; r++)
+    for (guint c = 0; c < cols; c++)
       {
-        guint v = src[(y + geom->crop_y) * geom->width + (x + geom->crop_x)]
-                  >> geom->squash_shift;
+        guint v = src[(r + geom->crop_y) * geom->width +
+                      (c + geom->crop_x)] >> geom->squash_shift;
+
         if (geom->stripe_transpose)
-          stripe[x * geom->stripe_height + y] = v > 255 ? 255 : (guint8) v;
+          stripe[c * geom->stripe_width + r] =
+            v > 255 ? 255 : (guint8) v;
         else
-          stripe[y * geom->stripe_width + x] = v > 255 ? 255 : (guint8) v;
+          stripe[r * geom->stripe_width + c] =
+            v > 255 ? 255 : (guint8) v;
       }
 }
 
 void
 goodix_tls_image_crop_stripe_8bit (const GoodixTlsImageGeometry *geom,
-                                  const guint8 *full,
-                                  guint8       *stripe)
+                                   const guint8 *full,
+                                   guint8        *stripe)
 {
-  for (guint y = 0; y < geom->stripe_height; y++)
-    for (guint x = 0; x < geom->stripe_width; x++)
+  guint rows = geom->stripe_transpose ? geom->stripe_width
+                                      : geom->stripe_height;
+  guint cols = geom->stripe_transpose ? geom->stripe_height
+                                      : geom->stripe_width;
+
+  for (guint r = 0; r < rows; r++)
+    for (guint c = 0; c < cols; c++)
       {
-        guint8 v = full[(y + geom->crop_y) * geom->width + (x + geom->crop_x)];
+        guint8 v = full[(r + geom->crop_y) * geom->width +
+                        (c + geom->crop_x)];
+
         if (geom->stripe_transpose)
-          stripe[x * geom->stripe_height + y] = v;
+          stripe[c * geom->stripe_width + r] = v;
         else
-          stripe[y * geom->stripe_width + x] = v;
+          stripe[r * geom->stripe_width + c] = v;
       }
 }
 

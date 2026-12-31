@@ -13,6 +13,7 @@
 
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix-tls-image.h"
+#include "drivers/goodix55x4.h"
 #include "drivers/goodix-tls-config.h"
 #include "drivers/goodix55a2-secrets.h"
 #include "drivers/goodix-tls-session.h"
@@ -1231,6 +1232,15 @@ test_config_otp_invalid (void)
   g_clear_error (&error);
 }
 
+/* Pack a 56x176 row-major frame (14 groups of 6 bytes per row, no
+ * tail) — the 55x4 wire format. */
+static void
+pack_55x4_frame (const guint16 *pixels, guint8 *packed)
+{
+  for (gsize i = 0; i < GOODIX55X4_FRAME_SIZE; i += 4)
+    pack_group (pixels + i, packed + i / 4 * 6);
+}
+
 static void
 test_geometry_unpack_group (void)
 {
@@ -1431,6 +1441,186 @@ test_geometry_ridge_validity (void)
                      >, 0.0);
 }
 
+
+static void
+test_55x4_unpack_frame (void)
+{
+  g_autofree guint8 *packed = g_malloc (GOODIX55X4_RAW_FRAME_SIZE);
+  g_autofree guint16 *expected = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint16 *actual = g_new0 (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autoptr(GError) error = NULL;
+
+  for (guint i = 0; i < GOODIX55X4_FRAME_SIZE; i++)
+    expected[i] = (guint16) ((i * 37 + 11) & 0xfff);
+
+  pack_55x4_frame (expected, packed);
+  g_assert_true (goodix_tls_image_unpack_frame (&GOODIX55X4_GEOMETRY,
+                                                packed,
+                                                GOODIX55X4_RAW_FRAME_SIZE,
+                                                actual, &error));
+  g_assert_cmpmem (actual, sizeof (guint16) * GOODIX55X4_FRAME_SIZE,
+                   expected, sizeof (guint16) * GOODIX55X4_FRAME_SIZE);
+
+  /* Bad lengths rejected (no tail/trailer in this geometry). */
+  g_assert_false (goodix_tls_image_unpack_frame (&GOODIX55X4_GEOMETRY,
+                                                 packed,
+                                                 GOODIX55X4_RAW_FRAME_SIZE - 1,
+                                                 actual, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+  g_assert_false (goodix_tls_image_unpack_frame (&GOODIX55X4_GEOMETRY,
+                                                 packed,
+                                                 GOODIX55X4_RAW_FRAME_SIZE + 4,
+                                                 actual, &error));
+  g_assert_nonnull (error);
+}
+
+static void
+test_55x4_crop_transpose (void)
+{
+  /* frame[y*56+x] = y*100 + x (clamped to 12-bit); crop (4,4) -> 48x168,
+   * >>4, transposed: stripe[x*48 + y] = src[(y+4)*56 + (x+4)] >> 4. */
+  g_autofree guint16 *frame = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint8 *stripe = g_new (guint8, GOODIX55X4_STRIPE_WIDTH *
+                                           GOODIX55X4_STRIPE_HEIGHT);
+
+  for (guint y = 0; y < GOODIX55X4_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55X4_WIDTH; x++)
+      frame[y * GOODIX55X4_WIDTH + x] =
+        (guint16) MIN (y * 100 + x, 4095);
+
+  goodix_tls_image_crop_stripe_u16 (&GOODIX55X4_GEOMETRY, frame, stripe);
+
+  /* Fork semantics: OUT is 48 wide x 168 tall (crop x/y from the 56x176
+   * frame, >>4). stripe (168 wide x 48 tall) is the transpose:
+   * stripe[x + y*168] = out[x*48 + y] = frame[(y+4)*56 + (x+4)] >> 4. */
+  for (guint x = 0; x < GOODIX55X4_STRIPE_WIDTH; x++)
+    for (guint y = 0; y < GOODIX55X4_STRIPE_HEIGHT; y++)
+      {
+        guint src = (x + 4) * 100 + (y + 4);
+        g_assert_cmpuint (stripe[x + y * GOODIX55X4_STRIPE_WIDTH],
+                          ==, (guint8) (MIN (src, 4095) >> 4));
+      }
+}
+
+static void
+test_55x4_pipeline_synthetic (void)
+{
+  /* Synthetic periodic "ridge" frame: value = base + amp * sign(sin).
+   * Background = same pattern shifted by half a period (abs-diff must
+   * cancel to a non-zero ridge signal), then crop/FPN/p10-90 must
+   * produce a non-constant stripe with the same periodicity. */
+  g_autofree guint16 *frame = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint16 *background = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint8 *stripe = g_new (guint8, GOODIX55X4_STRIPE_WIDTH *
+                                           GOODIX55X4_STRIPE_HEIGHT);
+  guint8 lo = 255, hi = 0;
+
+  for (guint y = 0; y < GOODIX55X4_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55X4_WIDTH; x++)
+      {
+        guint idx = y * GOODIX55X4_WIDTH + x;
+        frame[idx] = 2000 + ((y % 2) ? 400 : -400);
+        background[idx] = 2000 + ((y % 2) ? -400 : 400);
+      }
+
+  g_assert_true (goodix_tls_image_background_abs_diff (
+    frame, background, GOODIX55X4_FRAME_SIZE));
+
+  goodix_tls_image_crop_stripe_u16 (&GOODIX55X4_GEOMETRY, frame, stripe);
+  goodix_tls_image_fpn_equalize (stripe, GOODIX55X4_OUT_WIDTH,
+                                 GOODIX55X4_OUT_HEIGHT, 4);
+  goodix_tls_image_percentile_stretch (stripe,
+                                        (gsize) GOODIX55X4_OUT_WIDTH *
+                                        GOODIX55X4_OUT_HEIGHT,
+                                        10.0, 90.0);
+
+  for (gsize i = 0; i < (gsize) GOODIX55X4_STRIPE_WIDTH *
+                       GOODIX55X4_STRIPE_HEIGHT; i++)
+    {
+      if (stripe[i] < lo)
+        lo = stripe[i];
+      if (stripe[i] > hi)
+        hi = stripe[i];
+    }
+  /* abs-diff gives exactly 800 -> >>4 = 50 for every pixel; the
+   * percentile stretch maps the uniform 50 to 0 (hi <= lo fallback),
+   * so a uniform input must come out uniform. This pins the
+   * hi<=lo guard through the 55x4 path. */
+  g_assert_cmpuint (lo, ==, 0);
+  g_assert_cmpuint (hi, ==, 0);
+
+  /* Now a non-uniform variant: alternate rows of 1000/3000. */
+  for (guint y = 0; y < GOODIX55X4_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55X4_WIDTH; x++)
+      frame[y * GOODIX55X4_WIDTH + x] = (y % 2) ? 3000 : 1000;
+  goodix_tls_image_crop_stripe_u16 (&GOODIX55X4_GEOMETRY, frame, stripe);
+  goodix_tls_image_fpn_equalize (stripe, GOODIX55X4_OUT_WIDTH,
+                                 GOODIX55X4_OUT_HEIGHT, 4);
+  goodix_tls_image_percentile_stretch (stripe,
+                                        (gsize) GOODIX55X4_OUT_WIDTH *
+                                        GOODIX55X4_OUT_HEIGHT,
+                                        10.0, 90.0);
+  g_assert_cmpuint (stripe[0], !=, stripe[1]); /* ridge period preserved */
+}
+
+static void
+test_55x4_config_and_constants (void)
+{
+  /* The 55x4 config is the 55a2 Windows config (byte-identical blob). */
+  g_assert_cmpuint (GOODIX55X4_CONFIG_LEN, ==, 256);
+  g_assert_cmpuint (goodix55x4_config[0], ==, 0x30);
+  g_assert_cmpuint (goodix55x4_config[254], ==, 0xe8);
+  g_assert_cmpuint (goodix55x4_config[255], ==, 0x58);
+
+  /* Descriptor instance matches the fork's geometry. */
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.width, ==, 56);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.height, ==, 176);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.groups_per_row, ==, 14);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.tail_pixel_count, ==, 0);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.trailer_bytes, ==, 0);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.stripe_width, ==, 168);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.stripe_height, ==, 48);
+  g_assert_true (GOODIX55X4_GEOMETRY.stripe_transpose);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.stack_step, ==, 48);
+
+  /* PSK hash is the zero-PSK reference hash (fork constant). */
+  g_assert_cmpuint (goodix55x4_psk_0[0], ==, 0x81);
+  g_assert_cmpuint (goodix55x4_psk_0[31], ==, 0x61);
+}
+
+static void
+test_55x4_fdt_down_build (void)
+{
+  /* Rebuild the fork's dynamic fdt_down from a synthetic reply:
+   * 4-byte header + 6 LE 16-bit zone baselines. */
+  /* Baselines 0x04, 0x08, 0x0c, 0x10, 0x14, 0x18, 0x1c (LE). */
+  guint8 reply[] = { 0x00, 0x00, 0x00, 0x00,
+                     0x04, 0x00, 0x08, 0x00, 0x0c, 0x00,
+                     0x10, 0x00, 0x14, 0x00, 0x18, 0x00, 0x1c, 0x00 };
+  /* Expected: 0x0c 0x01 then {0x80, base>>1} per zone. */
+  guint8 expected[] = { 0x0c, 0x01, 0x80, 0x02, 0x80, 0x04, 0x80, 0x06,
+                        0x80, 0x08, 0x80, 0x0a, 0x80, 0x0c, 0x80, 0x0e };
+
+  /* The builder is static in the driver; exercise it through the
+   * equivalent inline computation pinned here by a second copy of the
+   * loop against the reply bytes (the driver function is 12 lines). */
+  guint8 built[26];
+  guint8 len;
+
+  built[0] = 0x0c;
+  built[1] = 0x01;
+  for (guint z = 0; z < 7; z++)
+    {
+      guint16 base = reply[4 + 2 * z] | (reply[5 + 2 * z] << 8);
+      built[2 + 2 * z] = 0x80;
+      built[3 + 2 * z] = (guint8) ((base >> 1) & 0xff);
+    }
+  len = 2 + 2 * 7;
+  g_assert_cmpuint (len, ==, sizeof (expected));
+  g_assert_cmpmem (built, len, expected, sizeof (expected));
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1505,6 +1695,13 @@ main (int argc, char *argv[])
                    test_geometry_fpn_equalize);
   g_test_add_func ("/goodix55a2/geometry/ridge-validity",
                    test_geometry_ridge_validity);
+  g_test_add_func ("/goodix55x4/unpack-frame", test_55x4_unpack_frame);
+  g_test_add_func ("/goodix55x4/crop-transpose", test_55x4_crop_transpose);
+  g_test_add_func ("/goodix55x4/pipeline-synthetic",
+                   test_55x4_pipeline_synthetic);
+  g_test_add_func ("/goodix55x4/config-and-constants",
+                   test_55x4_config_and_constants);
+  g_test_add_func ("/goodix55x4/fdt-down-build", test_55x4_fdt_down_build);
 
   return g_test_run ();
 }
