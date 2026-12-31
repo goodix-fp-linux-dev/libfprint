@@ -124,6 +124,7 @@ default_drivers = [
     'upeksonly',
     'upekts',
     'goodixmoc',
+    'goodix55a2',
     'nb1010',
     'fpcmoc',
 
@@ -330,3 +331,8 @@ pkgconfig.generate(
 )
 
 summary({'Drivers': drivers, }, section: 'Drivers')
+
+# Goodix GF3206 (27c6:55a2) PSK provisioning/recovery helpers.
+# Python + pyusb developer tools kept alongside the driver.
+install_subdir('tools/goodix55a2',
+    install_dir: get_option('datadir') / 'goodix55a2')

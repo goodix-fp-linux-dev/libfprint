@@ -159,6 +159,7 @@ helper_sources = {
         [ ],
     'virtual' :
         [ 'drivers/virtual-device-listener.c' ],
+    'openssl' : [],
 }
 
 drivers_sources = []
