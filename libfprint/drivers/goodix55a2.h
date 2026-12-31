@@ -14,6 +14,7 @@
 #include <glib.h>
 
 #include "fp-image.h"
+#include "goodix-tls-proto.h"
 
 #define GOODIX55A2_IMAGE_WIDTH       176
 #define GOODIX55A2_IMAGE_HEIGHT      54
@@ -50,36 +51,7 @@ gboolean goodix55a2_select_bulk_endpoints (const guint8 *addresses,
                                             guint8       *bulk_out,
                                             GError      **error);
 
-GByteArray *goodix55a2_build_command (guint8        command,
-                                      const guint8 *payload,
-                                      gsize         payload_len);
-GByteArray *goodix55a2_build_tls (const guint8 *payload,
-                                  gsize         payload_len);
-
-gboolean goodix55a2_validate_container (const guint8 *data,
-                                        gsize         length,
-                                        guint8        expected_type,
-                                        GError      **error);
-gboolean goodix55a2_parse_command_reply (const guint8  *data,
-                                         gsize          length,
-                                         guint8         expected_command,
-                                         const guint8 **payload,
-                                         gsize         *payload_len,
-                                         GError       **error);
-gboolean goodix55a2_parse_command_ack (const guint8 *data,
-                                       gsize         length,
-                                       guint8        acknowledged_command,
-                                       GError      **error);
-gboolean goodix55a2_parse_tls_reply (const guint8  *data,
-                                     gsize          length,
-                                     const guint8 **payload,
-                                     gsize         *payload_len,
-                                     GError       **error);
-gboolean goodix55a2_parse_image_reply (const guint8  *data,
-                                       gsize          length,
-                                       const guint8 **payload,
-                                       gsize         *payload_len,
-                                       GError       **error);
+/* Command-container framing and reply parsers live in goodix-tls-proto.h. */
 
 gboolean goodix55a2_unpack_frame (const guint8 *packed,
                                   gsize         packed_len,

@@ -90,7 +90,7 @@ test_command_builder (void)
 {
   static const guint8 payload[] = { 0x00, 0x00 };
   g_autoptr(GByteArray) packet =
-    goodix55a2_build_command (0xa8, payload, sizeof (payload));
+    goodix_tls_build_command (0xa8, payload, sizeof (payload));
   static const guint8 expected[] = {
     0xa0, 0x06, 0x00, 0xa6, 0xa8, 0x03, 0x00, 0x00, 0x00, 0xff,
   };
@@ -113,7 +113,7 @@ test_reply_parser (void)
   gsize payload_len = 0;
   g_autoptr(GError) error = NULL;
 
-  g_assert_true (goodix55a2_parse_command_reply (
+  g_assert_true (goodix_tls_parse_command_reply (
     reply, sizeof (reply), 0xa8, &payload, &payload_len, &error));
   g_assert_no_error (error);
   g_assert_cmpuint (payload_len, ==, 23);
@@ -125,7 +125,7 @@ test_reply_parser (void)
 
     memcpy (invalid, reply, sizeof (reply));
     invalid[3]++;
-    g_assert_false (goodix55a2_parse_command_reply (
+    g_assert_false (goodix_tls_parse_command_reply (
       invalid, sizeof (invalid), 0xa8, NULL, NULL, &error));
     g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
     g_clear_error (&error);
@@ -137,7 +137,7 @@ test_reply_parser (void)
       0x00, 0x20, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
       0xaa, 0xbb, 0xcc,
     };
-    g_assert_true (goodix55a2_parse_image_reply (
+    g_assert_true (goodix_tls_parse_image_reply (
       image_reply, sizeof (image_reply), &payload, &payload_len, &error));
     g_assert_no_error (error);
     g_assert_cmpuint (payload_len, ==, 3);
@@ -159,15 +159,15 @@ test_command_ack_parser (void)
   };
   g_autoptr(GError) error = NULL;
 
-  g_assert_true (goodix55a2_parse_command_ack (
+  g_assert_true (goodix_tls_parse_command_ack (
     established_ack, sizeof (established_ack), 0xa8, &error));
   g_assert_no_error (error);
 
-  g_assert_true (goodix55a2_parse_command_ack (
+  g_assert_true (goodix_tls_parse_command_ack (
     pre_tls_ack, sizeof (pre_tls_ack), 0xa8, &error));
   g_assert_no_error (error);
 
-  g_assert_false (goodix55a2_parse_command_ack (
+  g_assert_false (goodix_tls_parse_command_ack (
     invalid_ack, sizeof (invalid_ack), 0xa8, &error));
   g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
 }
@@ -596,7 +596,7 @@ test_command_framing_vectors (void)
   for (guint i = 0; i < G_N_ELEMENTS (vectors); i++)
     {
       g_autoptr(GByteArray) packet =
-        goodix55a2_build_command (vectors[i].cmd, vectors[i].payload,
+        goodix_tls_build_command (vectors[i].cmd, vectors[i].payload,
                                   vectors[i].payload_len);
       g_assert_nonnull (packet);
       g_assert_cmpuint (packet->len, ==, 64);
@@ -615,7 +615,7 @@ test_tls_container_roundtrip (void)
   };
   static const guint8 want_header[] = { 0xb0, 0x0a, 0x00, 0xba };
   g_autoptr(GByteArray) packet =
-    goodix55a2_build_tls (tls_payload, sizeof (tls_payload));
+    goodix_tls_build_tls (tls_payload, sizeof (tls_payload));
   const guint8 *parsed = NULL;
   gsize parsed_len = 0;
   g_autoptr(GError) error = NULL;
@@ -628,7 +628,7 @@ test_tls_container_roundtrip (void)
 
   /* The parser takes the LOGICAL length (header + payload), not the 64-byte
    * padded USB transfer. */
-  g_assert_true (goodix55a2_parse_tls_reply (packet->data,
+  g_assert_true (goodix_tls_parse_tls_reply (packet->data,
                                              4 + sizeof (tls_payload),
                                              &parsed, &parsed_len, &error));
   g_assert_no_error (error);
@@ -645,11 +645,11 @@ test_container_validation_matrix (void)
   };
   g_autoptr(GError) error = NULL;
 
-  g_assert_true (goodix55a2_validate_container (valid, sizeof (valid),
+  g_assert_true (goodix_tls_validate_container (valid, sizeof (valid),
                                                 0xa0, &error));
   g_assert_no_error (error);
 
-  g_assert_false (goodix55a2_validate_container (valid, 3, 0xa0, &error));
+  g_assert_false (goodix_tls_validate_container (valid, 3, 0xa0, &error));
   g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
   g_clear_error (&error);
 
@@ -657,7 +657,7 @@ test_container_validation_matrix (void)
     guint8 bad_type[sizeof (valid)];
     memcpy (bad_type, valid, sizeof (valid));
     bad_type[0] = 0xb2;
-    g_assert_false (goodix55a2_validate_container (bad_type, sizeof (bad_type),
+    g_assert_false (goodix_tls_validate_container (bad_type, sizeof (bad_type),
                                                    0xa0, &error));
     g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
     g_clear_error (&error);
@@ -667,19 +667,19 @@ test_container_validation_matrix (void)
     guint8 bad_cksum[sizeof (valid)];
     memcpy (bad_cksum, valid, sizeof (valid));
     bad_cksum[3] ^= 0xff;
-    g_assert_false (goodix55a2_validate_container (bad_cksum,
+    g_assert_false (goodix_tls_validate_container (bad_cksum,
                                                    sizeof (bad_cksum),
                                                    0xa0, &error));
     g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
     g_clear_error (&error);
   }
 
-  g_assert_false (goodix55a2_validate_container (valid, sizeof (valid) - 1,
+  g_assert_false (goodix_tls_validate_container (valid, sizeof (valid) - 1,
                                                  0xa0, &error));
   g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
   g_clear_error (&error);
 
-  g_assert_false (goodix55a2_validate_container (valid, sizeof (valid) + 1,
+  g_assert_false (goodix_tls_validate_container (valid, sizeof (valid) + 1,
                                                  0xa0, &error));
   g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
 }
@@ -992,7 +992,7 @@ test_framing_cross_implementation (void)
 
       guint8 cmd = cmds[iter % G_N_ELEMENTS (cmds)];
       g_autoptr(GByteArray) ours =
-        goodix55a2_build_command (cmd, payload, payload_len);
+        goodix_tls_build_command (cmd, payload, payload_len);
       guint8 *proto = NULL, *packed = NULL, *packed_logical = NULL;
       guint32 proto_len = 0, pack_len = 0, logical_len = 0;
 

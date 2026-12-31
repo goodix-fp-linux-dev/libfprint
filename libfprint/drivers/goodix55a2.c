@@ -310,7 +310,7 @@ exchange_consume_reply (FpiSsm *ssm)
   if (self->rx_buffer->len < packet_len)
     return FALSE;
 
-  if (!goodix55a2_validate_container (self->rx_buffer->data,
+  if (!goodix_tls_validate_container (self->rx_buffer->data,
                                       packet_len, type, &error))
     {
       fpi_ssm_mark_failed (ssm, g_steal_pointer (&error));
@@ -472,7 +472,7 @@ start_command (FpiSsm       *parent,
                guint         reply_count)
 {
   g_autoptr(GByteArray) packet =
-    goodix55a2_build_command (command, payload, payload_len);
+    goodix_tls_build_command (command, payload, payload_len);
   start_exchange (parent, packet, reply_count);
 }
 
@@ -495,14 +495,14 @@ check_command_replies (FpiDeviceGoodix55a2 *self,
       return FALSE;
     }
   reply = g_ptr_array_index (self->last_replies, 0);
-  if (!goodix55a2_parse_command_ack (reply->data, reply->len,
+  if (!goodix_tls_parse_command_ack (reply->data, reply->len,
                                      command, error))
     return FALSE;
 
   if (reply_count == 2)
     {
       reply = g_ptr_array_index (self->last_replies, 1);
-      if (!goodix55a2_parse_command_reply (reply->data, reply->len, command,
+      if (!goodix_tls_parse_command_reply (reply->data, reply->len, command,
                                            &payload, &payload_len, error))
         return FALSE;
       if (response)
@@ -682,12 +682,12 @@ capture_run_state (FpiSsm *ssm,
           goto invalid_capture;
 
         reply = g_ptr_array_index (self->last_replies, 0);
-        if (!goodix55a2_parse_command_ack (reply->data, reply->len,
+        if (!goodix_tls_parse_command_ack (reply->data, reply->len,
                                            0x20, &error))
           goto capture_failure;
 
         reply = g_ptr_array_index (self->last_replies, 1);
-        if (!goodix55a2_parse_image_reply (reply->data, reply->len,
+        if (!goodix_tls_parse_image_reply (reply->data, reply->len,
                                            &tls_payload, &tls_len, &error) ||
             !tls_feed (self, tls_payload, tls_len, &error))
           goto capture_failure;
@@ -1130,11 +1130,11 @@ open_run_state (FpiSsm *ssm,
             goto failure;
           }
         reply = g_ptr_array_index (self->last_replies, 0);
-        if (!goodix55a2_parse_command_ack (reply->data, reply->len,
+        if (!goodix_tls_parse_command_ack (reply->data, reply->len,
                                            0xd0, &error))
           goto failure;
         reply = g_ptr_array_index (self->last_replies, 1);
-        if (!goodix55a2_parse_tls_reply (reply->data, reply->len,
+        if (!goodix_tls_parse_tls_reply (reply->data, reply->len,
                                          &payload, &payload_len, &error) ||
             !tls_feed (self, payload, payload_len, &error) ||
             !tls_handshake_step (self, &error))
@@ -1149,7 +1149,7 @@ open_run_state (FpiSsm *ssm,
                                    "GF3206 TLS produced no server flight");
             goto failure;
           }
-        packet = goodix55a2_build_tls (server_flight->data,
+        packet = goodix_tls_build_tls (server_flight->data,
                                        server_flight->len);
         start_exchange (ssm, packet, 3);
         break;
@@ -1174,7 +1174,7 @@ open_run_state (FpiSsm *ssm,
             const guint8 *payload;
             gsize payload_len;
 
-            if (!goodix55a2_parse_tls_reply (reply->data, reply->len,
+            if (!goodix_tls_parse_tls_reply (reply->data, reply->len,
                                              &payload, &payload_len, &error) ||
                 !tls_feed (self, payload, payload_len, &error) ||
                 !tls_handshake_step (self, &error))
@@ -1197,7 +1197,7 @@ open_run_state (FpiSsm *ssm,
                                    "GF3206 TLS produced no final flight");
             goto failure;
           }
-        packet = goodix55a2_build_tls (server_flight->data,
+        packet = goodix_tls_build_tls (server_flight->data,
                                        server_flight->len);
         start_exchange (ssm, packet, 0);
         break;
