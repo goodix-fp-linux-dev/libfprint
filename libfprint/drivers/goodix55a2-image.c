@@ -56,52 +56,14 @@ goodix55a2_select_bulk_endpoints (const guint8 *addresses,
 }
 
 
-static void
-unpack_group (const guint8 *packed,
-              guint16      *pixels)
-{
-  pixels[0] = ((packed[0] & 0x0f) << 8) | packed[1];
-  pixels[1] = (packed[3] << 4) | (packed[0] >> 4);
-  pixels[2] = ((packed[5] & 0x0f) << 8) | packed[2];
-  pixels[3] = (packed[4] << 4) | (packed[5] >> 4);
-}
-
 gboolean
 goodix55a2_unpack_frame (const guint8 *packed,
                          gsize         packed_len,
                          guint16      *image,
                          GError      **error)
 {
-  if (packed_len != GOODIX55A2_PACKED_FRAME_SIZE)
-    {
-      g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
-                   "Invalid GF3206 packed frame length %" G_GSIZE_FORMAT,
-                   packed_len);
-      return FALSE;
-    }
-
-  for (guint wire_y = 0; wire_y < GOODIX55A2_IMAGE_WIDTH; wire_y++)
-    {
-      const guint8 *row = packed + wire_y * GOODIX55A2_WIRE_ROW_BYTES;
-      guint active_x = 0;
-
-      for (guint offset = 0; offset < 78; offset += 6)
-        {
-          guint16 pixels[4];
-
-          unpack_group (row + offset, pixels);
-          for (guint i = 0; i < G_N_ELEMENTS (pixels); i++)
-            image[(active_x + i) * GOODIX55A2_IMAGE_WIDTH + wire_y] = pixels[i];
-          active_x += G_N_ELEMENTS (pixels);
-        }
-
-      image[52 * GOODIX55A2_IMAGE_WIDTH + wire_y] =
-        ((row[78] & 0x0f) << 8) | row[79];
-      image[53 * GOODIX55A2_IMAGE_WIDTH + wire_y] =
-        (row[81] << 4) | (row[78] >> 4);
-    }
-
-  return TRUE;
+  return goodix_tls_image_unpack_frame (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                        packed, packed_len, image, error);
 }
 
 /* The geometry-independent image math lives in goodix-tls-image.c; these
@@ -167,14 +129,8 @@ void
 goodix55a2_crop_stripe (const guint8 *full,
                         guint8       *stripe)
 {
-  g_return_if_fail (full != NULL && stripe != NULL);
-
-  /* full is a 176x54 row-major 8-bit image; drop the bogus edge rows/cols. */
-  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
-    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
-      stripe[y * GOODIX55A2_STRIPE_WIDTH + x] =
-        full[(y + GOODIX55A2_STRIPE_CROP_Y) * GOODIX55A2_IMAGE_WIDTH +
-             (x + GOODIX55A2_STRIPE_CROP_X)];
+  goodix_tls_image_crop_stripe_8bit (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                     full, stripe);
 }
 
 void
@@ -208,20 +164,13 @@ goodix55a2_assemble_swipe (GSList *frames)
     .image_width = GOODIX55A2_STRIPE_WIDTH,
     .get_pixel = swipe_get_pixel,
   };
-  guint idx = 0;
-
   g_return_val_if_fail (frames != NULL, NULL);
 
   /* Frames are already motion-distinct stripes. Stack them edge-to-edge with a
    * fixed one-stripe step; cross-correlation is unreliable on the periodic
    * ridge pattern and collapses/zig-zags the image. */
-  for (GSList *l = frames; l != NULL; l = l->next, idx++)
-    {
-      struct fpi_frame *f = l->data;
-
-      f->delta_x = 0;
-      f->delta_y = idx == 0 ? 0 : GOODIX55A2_STRIPE_HEIGHT;
-    }
+  goodix_tls_image_assign_stack_deltas (frames,
+                                        GOODIX55A2_STRIPE_HEIGHT);
 
   return fpi_assemble_frames (&context, frames);
 }

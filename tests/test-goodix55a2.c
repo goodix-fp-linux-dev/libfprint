@@ -12,6 +12,7 @@
 #include <glib.h>
 
 #include "drivers/goodix55a2.h"
+#include "drivers/goodix-tls-image.h"
 #include "drivers/goodix-tls-config.h"
 #include "drivers/goodix55a2-secrets.h"
 #include "drivers/goodix-tls-session.h"
@@ -1230,6 +1231,206 @@ test_config_otp_invalid (void)
   g_clear_error (&error);
 }
 
+static void
+test_geometry_unpack_group (void)
+{
+  guint8 packed[6] = { 0xf1, 0x23, 0x45, 0x67, 0x89, 0xab };
+  guint16 pixels[4];
+  guint16 expected[4] = { 0x123, 0x67f, 0xb45, 0x89a };
+  guint8 edge[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+  guint16 edge_pixels[4];
+
+  goodix_tls_image_unpack_group (packed, pixels);
+  g_assert_cmpmem (pixels, sizeof (pixels), expected, sizeof (expected));
+
+  goodix_tls_image_unpack_group (edge, edge_pixels);
+  for (guint i = 0; i < 4; i++)
+    g_assert_cmpuint (edge_pixels[i], ==, 0xfff);
+}
+
+static void
+test_geometry_tail_byte80_ignored (void)
+{
+  g_autofree guint8 *packed = g_malloc0 (GOODIX55A2_PACKED_FRAME_SIZE);
+  g_autofree guint16 *out = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autoptr(GError) error = NULL;
+
+  for (guint y = 0; y < GOODIX55A2_IMAGE_WIDTH; y++)
+    {
+      packed[y * GOODIX55A2_WIRE_ROW_BYTES + 78] = 0x3a;
+      packed[y * GOODIX55A2_WIRE_ROW_BYTES + 79] = 0xbc;
+      packed[y * GOODIX55A2_WIRE_ROW_BYTES + 81] = 0x12;
+      packed[y * GOODIX55A2_WIRE_ROW_BYTES + 80] = 0xff;
+    }
+  g_assert_true (goodix_tls_image_unpack_frame (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                                packed,
+                                                GOODIX55A2_PACKED_FRAME_SIZE,
+                                                out, &error));
+  for (guint y = 0; y < GOODIX55A2_IMAGE_WIDTH; y++)
+    {
+      g_assert_cmpuint (out[52 * GOODIX55A2_IMAGE_WIDTH + y], ==, 0xabc);
+      g_assert_cmpuint (out[53 * GOODIX55A2_IMAGE_WIDTH + y], ==, 0x123);
+    }
+  packed[80] = 0x00;
+  g_assert_true (goodix_tls_image_unpack_frame (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                                packed,
+                                                GOODIX55A2_PACKED_FRAME_SIZE,
+                                                out, &error));
+  g_assert_cmpuint (out[52 * GOODIX55A2_IMAGE_WIDTH], ==, 0xabc);
+}
+
+static void
+test_geometry_unpack_frame_equivalence (void)
+{
+  g_autofree guint8 *packed = g_malloc (GOODIX55A2_PACKED_FRAME_SIZE);
+  g_autofree guint16 *expected = g_new (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint16 *via_wrapper = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint16 *via_core = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autoptr(GError) error = NULL;
+
+  for (guint wire_y = 0; wire_y < GOODIX55A2_IMAGE_WIDTH; wire_y++)
+    {
+      guint16 row[GOODIX55A2_IMAGE_HEIGHT];
+      for (guint x = 0; x < GOODIX55A2_IMAGE_HEIGHT; x++)
+        {
+          row[x] = (wire_y * GOODIX55A2_IMAGE_HEIGHT + x) & 0xfff;
+          expected[x * GOODIX55A2_IMAGE_WIDTH + wire_y] = row[x];
+        }
+      pack_row (row, packed + wire_y * GOODIX55A2_WIRE_ROW_BYTES, 0xa5, 0x5a);
+    }
+
+  g_assert_true (goodix55a2_unpack_frame (packed, GOODIX55A2_PACKED_FRAME_SIZE,
+                                          via_wrapper, &error));
+  g_assert_true (goodix_tls_image_unpack_frame (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                                 packed,
+                                                 GOODIX55A2_PACKED_FRAME_SIZE,
+                                                 via_core, &error));
+  g_assert_cmpmem (via_wrapper, sizeof (guint16) * GOODIX55A2_IMAGE_PIXELS,
+                   expected, sizeof (guint16) * GOODIX55A2_IMAGE_PIXELS);
+  g_assert_cmpmem (via_core, sizeof (guint16) * GOODIX55A2_IMAGE_PIXELS,
+                   expected, sizeof (guint16) * GOODIX55A2_IMAGE_PIXELS);
+}
+
+static void
+test_geometry_bad_length (void)
+{
+  g_autofree guint8 *packed = g_malloc0 (GOODIX55A2_PACKED_FRAME_SIZE + 4);
+  g_autofree guint16 *out = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autoptr(GError) error = NULL;
+  static const gsize bad[] = { 14783, 14785, 14788 };
+
+  for (guint i = 0; i < G_N_ELEMENTS (bad); i++)
+    {
+      g_assert_false (goodix_tls_image_unpack_frame (
+                        &GOODIX_TLS_IMAGE_GEOMETRY_55A2, packed, bad[i],
+                        out, &error));
+      g_assert_nonnull (error);
+      g_clear_error (&error);
+    }
+}
+
+static void
+test_geometry_crop_mapping (void)
+{
+  g_autofree guint8 *full = g_new0 (guint8, GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint8 *stripe = g_new0 (guint8, GOODIX55A2_STRIPE_PIXELS);
+
+  for (guint y = 0; y < GOODIX55A2_IMAGE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_IMAGE_WIDTH; x++)
+      full[y * GOODIX55A2_IMAGE_WIDTH + x] =
+        (guint8) ((x * 7 + y * 13) & 0xff);
+
+  goodix_tls_image_crop_stripe_8bit (&GOODIX_TLS_IMAGE_GEOMETRY_55A2,
+                                    full, stripe);
+  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
+      g_assert_cmpuint (stripe[y * GOODIX55A2_STRIPE_WIDTH + x], ==,
+                        full[(y + 3) * GOODIX55A2_IMAGE_WIDTH + (x + 4)]);
+}
+
+static void
+test_geometry_percentile_stretch (void)
+{
+  guint8 base[100];
+  guint8 a[100], b[100];
+  guint8 c[100], expected[100];
+
+  for (guint i = 0; i < 100; i++)
+    base[i] = (guint8) i;
+  memcpy (a, base, sizeof (a));
+  memcpy (b, base, sizeof (b));
+  goodix_tls_image_contrast_stretch (a, sizeof (a));
+  goodix_tls_image_percentile_stretch (b, sizeof (b), 5.0, 95.0);
+  g_assert_cmpmem (a, sizeof (a), b, sizeof (b));
+
+  /* 10/90 on 0..99: lo=9 (cum 10), hi=89 (cum 90), scale (v-9)*255/80 */
+  memcpy (c, base, sizeof (c));
+  goodix_tls_image_percentile_stretch (c, sizeof (c), 10.0, 90.0);
+  for (guint i = 0; i < 100; i++)
+    {
+      gint v = ((gint) base[i] - 9) * 255 / 80;
+      expected[i] = (guint8) CLAMP (v, 0, 255);
+    }
+  g_assert_cmpmem (c, sizeof (c), expected, sizeof (expected));
+}
+
+static void
+test_geometry_stack_deltas (void)
+{
+  static const struct { guint count; guint height; } cases[] = {
+    { 1, 48 }, { 2, 96 }, { 60, 2880 },
+  };
+  for (guint ci = 0; ci < G_N_ELEMENTS (cases); ci++)
+    {
+      GSList *frames = make_constant_stripes (cases[ci].count, 40);
+      goodix_tls_image_assign_stack_deltas (frames, 48);
+      guint idx = 0;
+      for (GSList *l = frames; l; l = l->next, idx++)
+        {
+          struct fpi_frame *f = l->data;
+          g_assert_cmpint (f->delta_x, ==, 0);
+          g_assert_cmpint (f->delta_y, ==, idx == 0 ? 0 : 48);
+        }
+      g_slist_free_full (frames, g_free);
+    }
+}
+
+static void
+test_geometry_fpn_equalize (void)
+{
+  /* 4x8: rows 0..3 constant channels 10, 20, 30, 40 -> global mean 25.
+   * After equalization every row should be 25 (within CLAMP). */
+  guint8 img[32];
+  for (guint y = 0; y < 8; y++)
+    memset (img + y * 4, 10 + y % 4 * 10, 4);
+  goodix_tls_image_fpn_equalize (img, 4, 8, 4);
+  for (guint i = 0; i < G_N_ELEMENTS (img); i++)
+    g_assert_cmpuint (img[i], ==, 25);
+
+  /* raw_mean / background_abs_diff sanity */
+  guint16 frame[4] = { 100, 200, 50, 0 };
+  guint16 bg[4] = { 10, 200, 100, 0 };
+  g_assert_cmpuint (goodix_tls_image_raw_mean (frame, 4), ==, 87);
+  g_assert_true (goodix_tls_image_background_abs_diff (frame, bg, 4));
+  g_assert_cmpuint (frame[0], ==, 90);
+  g_assert_cmpuint (frame[2], ==, 50);
+}
+
+static void
+test_geometry_ridge_validity (void)
+{
+  guint8 constant[64];
+  guint8 periodic[64];
+  memset (constant, 128, sizeof (constant));
+  for (guint y = 0; y < 8; y++)
+    for (guint x = 0; x < 8; x++)
+      periodic[y * 8 + x] = (x % 4 == 0) ? 255 : 0;
+  g_assert_cmpfloat (goodix_tls_image_ridge_validity (constant, 8, 8, 4, 16),
+                     ==, 0.0);
+  g_assert_cmpfloat (goodix_tls_image_ridge_validity (periodic, 8, 8, 4, 16),
+                     >, 0.0);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1286,6 +1487,24 @@ main (int argc, char *argv[])
                    test_config_checksum_fixpoint);
   g_test_add_func ("/goodix55a2/config/otp-patch", test_config_otp_patch);
   g_test_add_func ("/goodix55a2/config/otp-invalid", test_config_otp_invalid);
+  g_test_add_func ("/goodix55a2/geometry/unpack-group",
+                   test_geometry_unpack_group);
+  g_test_add_func ("/goodix55a2/geometry/tail-byte80-ignored",
+                   test_geometry_tail_byte80_ignored);
+  g_test_add_func ("/goodix55a2/geometry/unpack-frame-equivalence",
+                   test_geometry_unpack_frame_equivalence);
+  g_test_add_func ("/goodix55a2/geometry/bad-length",
+                   test_geometry_bad_length);
+  g_test_add_func ("/goodix55a2/geometry/crop-mapping",
+                   test_geometry_crop_mapping);
+  g_test_add_func ("/goodix55a2/geometry/percentile-stretch",
+                   test_geometry_percentile_stretch);
+  g_test_add_func ("/goodix55a2/geometry/stack-deltas",
+                   test_geometry_stack_deltas);
+  g_test_add_func ("/goodix55a2/geometry/fpn-equalize",
+                   test_geometry_fpn_equalize);
+  g_test_add_func ("/goodix55a2/geometry/ridge-validity",
+                   test_geometry_ridge_validity);
 
   return g_test_run ();
 }

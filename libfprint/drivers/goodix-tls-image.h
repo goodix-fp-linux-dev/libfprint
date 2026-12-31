@@ -30,6 +30,62 @@
 /* 5/95 percentile contrast stretch on an 8-bit buffer of length n. */
 void    goodix_tls_image_contrast_stretch (guint8 *img, gsize n);
 
+/* --- geometry descriptor (see docs/goodix-tls-unification/55x4-geometry-core-spec.md §2) --- */
+typedef enum {
+  GOODIX_TLS_GEOM_WIRE_ROW_MAJOR = 0,
+  GOODIX_TLS_GEOM_WIRE_TRANSPOSED  = 1,
+} GoodixTlsImageWireOrientation;
+
+typedef enum {
+  GOODIX_TLS_INPUT_U16_SHIFT = 0,
+  GOODIX_TLS_INPUT_U16_FLATFIELD = 1,
+} GoodixTlsImageInputKind;
+
+typedef struct {
+  guint packed_group_bytes;
+  guint pixels_per_group;
+  guint groups_per_row;
+  guint tail_pixel_count;
+  guint8 tail_byte_offsets[4];
+  guint row_bytes;
+  guint wire_rows;
+  guint header_bytes;
+  guint trailer_bytes;
+  guint width;
+  guint height;
+  GoodixTlsImageWireOrientation wire_orientation;
+  GoodixTlsImageInputKind input_kind;
+  guint squash_shift;
+  guint crop_x, crop_y;
+  guint stripe_width, stripe_height;
+  gboolean stripe_transpose;
+  guint stack_step;
+} GoodixTlsImageGeometry;
+
+extern const GoodixTlsImageGeometry GOODIX_TLS_IMAGE_GEOMETRY_55A2;
+
+void    goodix_tls_image_unpack_group (const guint8 *packed, guint16 pixels[4]);
+gboolean goodix_tls_image_unpack_frame (const GoodixTlsImageGeometry *geom,
+                                        const guint8 *packed, gsize packed_len,
+                                        guint16 *image, GError **error);
+void    goodix_tls_image_crop_stripe_u16 (const GoodixTlsImageGeometry *geom,
+                                          const guint16 *src, guint8 *stripe);
+void    goodix_tls_image_crop_stripe_8bit (const GoodixTlsImageGeometry *geom,
+                                           const guint8 *full, guint8 *stripe);
+void    goodix_tls_image_assign_stack_deltas (GSList *frames, guint stack_step);
+guint   goodix_tls_image_raw_mean (const guint16 *frame, gsize pixel_count);
+gboolean goodix_tls_image_background_abs_diff (guint16 *frame,
+                                               const guint16 *background,
+                                               gsize pixel_count);
+void    goodix_tls_image_fpn_equalize (guint8 *img, guint width, guint height,
+                                       guint channels);
+void    goodix_tls_image_percentile_stretch (guint8 *img, gsize n,
+                                             gdouble lo_percentile,
+                                             gdouble hi_percentile);
+gdouble goodix_tls_image_ridge_validity (const guint8 *img, guint width,
+                                          guint height, guint min_shift,
+                                          guint max_shift);
+
 /* Mean absolute difference of two equal-length 8-bit buffers (integer mean). */
 guint   goodix_tls_image_mean_abs_diff (const guint8 *a, const guint8 *b, gsize n);
 

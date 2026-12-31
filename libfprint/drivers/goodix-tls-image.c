@@ -14,6 +14,7 @@
 
 #include "goodix-tls-image.h"
 
+#include "fpi-assembling.h"
 #include "fpi-device.h"
 
 #include <math.h>
@@ -239,23 +240,24 @@ goodix_tls_image_finger_metrics (const guint16 *frame,
 }
 
 void
-goodix_tls_image_contrast_stretch (guint8 *img,
-                                   gsize   n)
+goodix_tls_image_percentile_stretch (guint8 *img,
+                                     gsize   n,
+                                     gdouble lo_percentile,
+                                     gdouble hi_percentile)
 {
   guint hist[256] = { 0 };
   guint lo = 0, hi = 255, cum = 0;
 
   g_return_if_fail (img != NULL);
 
-  /* Per-stripe 5/95 percentile stretch so NBIS gets strong ridge contrast. */
   for (guint i = 0; i < n; i++)
     hist[img[i]]++;
   for (guint v = 0; v < 256; v++)
     {
       cum += hist[v];
-      if (lo == 0 && cum >= n * 5 / 100)
+      if (lo == 0 && cum >= (guint) (n * lo_percentile / 100.0))
         lo = v;
-      if (cum >= n * 95 / 100)
+      if (cum >= (guint) (n * hi_percentile / 100.0))
         {
           hi = v;
           break;
@@ -270,6 +272,285 @@ goodix_tls_image_contrast_stretch (guint8 *img,
                ((gint) hi - (gint) lo);
       img[i] = (guint8) CLAMP (v, 0, 255);
     }
+}
+
+void
+goodix_tls_image_contrast_stretch (guint8 *img,
+                                   gsize   n)
+{
+  goodix_tls_image_percentile_stretch (img, n, 5.0, 95.0);
+}
+
+const GoodixTlsImageGeometry GOODIX_TLS_IMAGE_GEOMETRY_55A2 = {
+  .packed_group_bytes = 6,
+  .pixels_per_group = 4,
+  .groups_per_row = 13,
+  .tail_pixel_count = 2,
+  .tail_byte_offsets = { 78, 79, 0xff, 81 },
+  .row_bytes = 84,
+  .wire_rows = 176,
+  .header_bytes = 0,
+  .trailer_bytes = 4,
+  .width = 176,
+  .height = 54,
+  .wire_orientation = GOODIX_TLS_GEOM_WIRE_TRANSPOSED,
+  .input_kind = GOODIX_TLS_INPUT_U16_FLATFIELD,
+  .squash_shift = 0,
+  .crop_x = 4,
+  .crop_y = 3,
+  .stripe_width = 168,
+  .stripe_height = 48,
+  .stripe_transpose = FALSE,
+  .stack_step = 48,
+};
+
+void
+goodix_tls_image_unpack_group (const guint8 *packed,
+                               guint16      pixels[4])
+{
+  pixels[0] = ((packed[0] & 0x0f) << 8) | packed[1];
+  pixels[1] = (packed[3] << 4) | (packed[0] >> 4);
+  pixels[2] = ((packed[5] & 0x0f) << 8) | packed[2];
+  pixels[3] = (packed[4] << 4) | (packed[5] >> 4);
+}
+
+gboolean
+goodix_tls_image_unpack_frame (const GoodixTlsImageGeometry *geom,
+                               const guint8 *packed,
+                               gsize         packed_len,
+                               guint16      *image,
+                               GError      **error)
+{
+  gsize expected = (gsize) geom->header_bytes +
+                   (gsize) geom->row_bytes * geom->wire_rows;
+
+  if (packed_len != expected)
+    {
+      g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                   "Invalid packed frame length %" G_GSIZE_FORMAT, packed_len);
+      return FALSE;
+    }
+
+  for (guint wire_y = 0; wire_y < geom->wire_rows; wire_y++)
+    {
+      const guint8 *row = packed + geom->header_bytes +
+                          wire_y * geom->row_bytes;
+      guint pos = 0;
+
+      for (guint g = 0; g < geom->groups_per_row; g++)
+        {
+          guint16 pixels[4];
+          goodix_tls_image_unpack_group (row + g * geom->packed_group_bytes,
+                                         pixels);
+          for (guint i = 0; i < geom->pixels_per_group; i++)
+            {
+              guint x = pos + i;
+              if (geom->wire_orientation == GOODIX_TLS_GEOM_WIRE_TRANSPOSED)
+                image[x * geom->width + wire_y] = pixels[i];
+              else
+                image[wire_y * geom->width + x] = pixels[i];
+            }
+          pos += geom->pixels_per_group;
+        }
+      /* Tail: pixel 0 from tail_byte_offsets[0]/[1] (high/low nibbles as in
+       * a group), pixel 1 from tail_byte_offsets[3] and [0]>>4. Byte 80
+       * (0xff slot) is never read. */
+      if (geom->tail_pixel_count >= 1)
+        {
+          guint o0 = geom->tail_byte_offsets[0];
+          guint o1 = geom->tail_byte_offsets[1];
+          guint16 v = ((row[o0] & 0x0f) << 8) | row[o1];
+          if (geom->wire_orientation == GOODIX_TLS_GEOM_WIRE_TRANSPOSED)
+            image[pos * geom->width + wire_y] = v;
+          else
+            image[wire_y * geom->width + pos] = v;
+          pos++;
+        }
+      if (geom->tail_pixel_count >= 2)
+        {
+          guint o0 = geom->tail_byte_offsets[0];
+          guint o3 = geom->tail_byte_offsets[3];
+          guint16 v = (row[o3] << 4) | (row[o0] >> 4);
+          if (geom->wire_orientation == GOODIX_TLS_GEOM_WIRE_TRANSPOSED)
+            image[pos * geom->width + wire_y] = v;
+          else
+            image[wire_y * geom->width + pos] = v;
+          pos++;
+        }
+    }
+  return TRUE;
+}
+
+void
+goodix_tls_image_crop_stripe_u16 (const GoodixTlsImageGeometry *geom,
+                                  const guint16 *src,
+                                  guint8        *stripe)
+{
+  for (guint y = 0; y < geom->stripe_height; y++)
+    for (guint x = 0; x < geom->stripe_width; x++)
+      {
+        guint v = src[(y + geom->crop_y) * geom->width + (x + geom->crop_x)]
+                  >> geom->squash_shift;
+        if (geom->stripe_transpose)
+          stripe[x * geom->stripe_height + y] = v > 255 ? 255 : (guint8) v;
+        else
+          stripe[y * geom->stripe_width + x] = v > 255 ? 255 : (guint8) v;
+      }
+}
+
+void
+goodix_tls_image_crop_stripe_8bit (const GoodixTlsImageGeometry *geom,
+                                  const guint8 *full,
+                                  guint8       *stripe)
+{
+  for (guint y = 0; y < geom->stripe_height; y++)
+    for (guint x = 0; x < geom->stripe_width; x++)
+      {
+        guint8 v = full[(y + geom->crop_y) * geom->width + (x + geom->crop_x)];
+        if (geom->stripe_transpose)
+          stripe[x * geom->stripe_height + y] = v;
+        else
+          stripe[y * geom->stripe_width + x] = v;
+      }
+}
+
+void
+goodix_tls_image_assign_stack_deltas (GSList *frames,
+                                      guint   stack_step)
+{
+  guint idx = 0;
+  for (GSList *l = frames; l != NULL; l = l->next, idx++)
+    {
+      struct fpi_frame *f = l->data;
+      f->delta_x = 0;
+      f->delta_y = idx == 0 ? 0 : (gint) stack_step;
+    }
+}
+
+guint
+goodix_tls_image_raw_mean (const guint16 *frame,
+                           gsize          pixel_count)
+{
+  guint64 sum = 0;
+  for (gsize i = 0; i < pixel_count; i++)
+    sum += frame[i];
+  return pixel_count ? (guint) (sum / pixel_count) : 0;
+}
+
+gboolean
+goodix_tls_image_background_abs_diff (guint16 *frame,
+                                      const guint16 *background,
+                                      gsize   pixel_count)
+{
+  guint64 sum = 0;
+  for (gsize i = 0; i < pixel_count; i++)
+    {
+      guint16 bg = background[i];
+      frame[i] = bg > frame[i] ? bg - frame[i] : frame[i] - bg;
+      sum += frame[i];
+    }
+  return sum != 0;
+}
+
+void
+goodix_tls_image_fpn_equalize (guint8 *img,
+                               guint   width,
+                               guint   height,
+                               guint   channels)
+{
+  gsize n = (gsize) width * height;
+  gdouble global_sum = 0;
+  gdouble global_mean;
+
+  g_return_if_fail (img != NULL && channels > 0);
+  for (gsize i = 0; i < n; i++)
+    global_sum += img[i];
+  global_mean = n ? global_sum / (gdouble) n : 0.0;
+
+  for (guint ch = 0; ch < channels; ch++)
+    {
+      gdouble ch_sum = 0;
+      gsize ch_n = 0;
+      for (guint y = ch; y < height; y += channels)
+        for (guint x = 0; x < width; x++)
+          {
+            ch_sum += img[y * width + x];
+            ch_n++;
+          }
+      if (!ch_n)
+        continue;
+      {
+        gdouble offset = global_mean - (ch_sum / (gdouble) ch_n);
+        for (guint y = ch; y < height; y += channels)
+          for (guint x = 0; x < width; x++)
+            {
+              gdouble v = (gdouble) img[y * width + x] + offset;
+              img[y * width + x] = (guint8) CLAMP (v, 0.0, 255.0);
+            }
+      }
+    }
+}
+
+gdouble
+goodix_tls_image_ridge_validity (const guint8 *img,
+                                 guint         width,
+                                 guint         height,
+                                 guint         min_shift,
+                                 guint         max_shift)
+{
+  gdouble mean = 0.0;
+  gdouble var = 0.0;
+  gdouble best = 0.0;
+
+  for (gsize i = 0; i < (gsize) width * height; i++)
+    mean += img[i];
+  mean /= (gdouble) width * height;
+  for (gsize i = 0; i < (gsize) width * height; i++)
+    {
+      gdouble d = img[i] - mean;
+      var += d * d;
+    }
+  var /= (gdouble) width * height;
+  if (var < 1e-6)
+    return 0.0;
+
+  for (guint d = min_shift; d < max_shift; d++)
+    {
+      gdouble acc = 0.0;
+      guint cnt = 0;
+      for (guint y = 0; y + d < height; y++)
+        for (guint x = 0; x < width; x++)
+          {
+            acc += (img[x + y * width] - mean) *
+                   (img[x + (y + d) * width] - mean);
+            cnt++;
+          }
+      if (cnt)
+        {
+          gdouble ac = fabs ((acc / cnt) / var);
+          if (ac > best)
+            best = ac;
+        }
+    }
+  for (guint d = min_shift; d < max_shift; d++)
+    {
+      gdouble acc = 0.0;
+      guint cnt = 0;
+      for (guint y = 0; y < height; y++)
+        for (guint x = 0; x + d < width; x++)
+          {
+            acc += (img[x + y * width] - mean) *
+                   (img[(x + d) + y * width] - mean);
+            cnt++;
+          }
+      if (cnt)
+        {
+          gdouble ac = fabs ((acc / cnt) / var);
+          if (ac > best)
+            best = ac;
+        }
+    }
+  return best;
 }
 
 guint
