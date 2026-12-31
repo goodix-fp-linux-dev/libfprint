@@ -191,7 +191,8 @@ foreach driver : drivers
 endforeach
 
 # Global SIGFM opt-in: build the OpenCV backend (and define HAVE_SIGFM for
-# the base) even when no driver currently requires it via its helper list.
+# the base) when -Dsigfm=enabled, or when a driver that requires it
+# (goodix533c) is in the driver set via driver_helper_mapping.
 if get_option('sigfm').enabled() and 'sigfm' not in driver_helpers
     driver_helpers += 'sigfm'
 endif
