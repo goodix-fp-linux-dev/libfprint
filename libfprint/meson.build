@@ -142,7 +142,8 @@ driver_sources = {
     'goodix55a2' :
         [ 'drivers/goodix55a2.c', 'drivers/goodix55a2-image.c',
           'drivers/goodix55a2-secrets.c', 'drivers/goodix-tls-proto.c',
-          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c' ],
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c' ],
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],
 }

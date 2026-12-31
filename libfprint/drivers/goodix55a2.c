@@ -19,14 +19,12 @@
 #include "drivers_api.h"
 #include "goodix55a2.h"
 #include "goodix55a2-secrets.h"
+#include "goodix-tls-session.h"
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
 #include "fpi-log.h"
 #include "fp-image-device-private.h"
-
-#include <openssl/err.h>
-#include <openssl/ssl.h>
 
 #include <string.h>
 
@@ -87,11 +85,7 @@ struct _FpiDeviceGoodix55a2
   GPtrArray     *last_replies;
   GByteArray    *config;
 
-  SSL_CTX       *ssl_ctx;
-  SSL           *ssl;
-  BIO           *rbio;
-  BIO           *wbio;
-  gboolean       tls_ready;
+  GoodixTlsSession *tls_session;
   guint8         tls_psk[GOODIX55A2_PSK_LEN];
   guint8         expected_pmk_hash[GOODIX55A2_PSK_LEN];
   gboolean       psk_custom;
@@ -190,21 +184,6 @@ static const guint8 capture_payload[] = { 0x01, 0x00 };
  * pattern runs in firmware after this single command is acknowledged. */
 static const guint8 led_pattern_payload[] = { 0x00, 0x00, 0x32 };
 static const guint8 led_white_payload[] = { 0x01, 0x00, 0x32 };
-
-static GError *
-openssl_error (const char *message)
-{
-  unsigned long code = ERR_get_error ();
-  g_autofree char *detail = NULL;
-
-  if (code)
-    detail = g_strdup (ERR_error_string (code, NULL));
-  else
-    detail = g_strdup ("unknown OpenSSL error");
-
-  return fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                   "%s: %s", message, detail);
-}
 
 static void
 exchange_free (Goodix55a2Exchange *exchange)
@@ -514,140 +493,6 @@ check_command_replies (FpiDeviceGoodix55a2 *self,
   return TRUE;
 }
 
-static unsigned int
-psk_server_cb (SSL                *ssl,
-               const char         *identity,
-               unsigned char      *psk,
-               unsigned int        max_psk_len)
-{
-  FpiDeviceGoodix55a2 *self;
-
-  self = SSL_CTX_get_app_data (SSL_get_SSL_CTX (ssl));
-  if (!self || g_strcmp0 (identity, "Client_identity") != 0 ||
-      max_psk_len < GOODIX55A2_PSK_LEN)
-    return 0;
-
-  memcpy (psk, self->tls_psk, GOODIX55A2_PSK_LEN);
-  return GOODIX55A2_PSK_LEN;
-}
-
-static void
-tls_clear (FpiDeviceGoodix55a2 *self)
-{
-  if (self->ssl)
-    SSL_free (self->ssl);
-  if (self->ssl_ctx)
-    SSL_CTX_free (self->ssl_ctx);
-
-  self->ssl = NULL;
-  self->ssl_ctx = NULL;
-  self->rbio = NULL;
-  self->wbio = NULL;
-  self->tls_ready = FALSE;
-}
-
-static gboolean
-tls_prepare (FpiDeviceGoodix55a2 *self,
-             GError             **error)
-{
-  BIO *rbio;
-  BIO *wbio;
-
-  tls_clear (self);
-  ERR_clear_error ();
-
-  self->ssl_ctx = SSL_CTX_new (TLS_server_method ());
-  if (!self->ssl_ctx)
-    goto failure;
-  if (!SSL_CTX_set_min_proto_version (self->ssl_ctx, TLS1_2_VERSION) ||
-      !SSL_CTX_set_max_proto_version (self->ssl_ctx, TLS1_2_VERSION) ||
-      !SSL_CTX_set_cipher_list (self->ssl_ctx,
-                                "PSK-AES128-CBC-SHA256"))
-    goto failure;
-  SSL_CTX_set_app_data (self->ssl_ctx, self);
-  SSL_CTX_set_psk_server_callback (self->ssl_ctx, psk_server_cb);
-
-  self->ssl = SSL_new (self->ssl_ctx);
-  rbio = BIO_new (BIO_s_mem ());
-  wbio = BIO_new (BIO_s_mem ());
-  if (!self->ssl || !rbio || !wbio)
-    {
-      BIO_free (rbio);
-      BIO_free (wbio);
-      goto failure;
-    }
-
-  SSL_set_bio (self->ssl, rbio, wbio);
-  self->rbio = SSL_get_rbio (self->ssl);
-  self->wbio = SSL_get_wbio (self->ssl);
-  SSL_set_accept_state (self->ssl);
-  return TRUE;
-
-failure:
-  g_propagate_error (error, openssl_error ("Failed to initialize GF3206 TLS"));
-  tls_clear (self);
-  return FALSE;
-}
-
-static gboolean
-tls_feed (FpiDeviceGoodix55a2 *self,
-          const guint8        *data,
-          gsize                length,
-          GError             **error)
-{
-  if (BIO_write (self->rbio, data, length) != (gint) length)
-    {
-      g_propagate_error (error, openssl_error ("Failed to feed GF3206 TLS"));
-      return FALSE;
-    }
-
-  return TRUE;
-}
-
-static gboolean
-tls_handshake_step (FpiDeviceGoodix55a2 *self,
-                    GError             **error)
-{
-  int result = SSL_do_handshake (self->ssl);
-  int ssl_error;
-
-  if (result == 1)
-    {
-      self->tls_ready = TRUE;
-      return TRUE;
-    }
-
-  ssl_error = SSL_get_error (self->ssl, result);
-  if (ssl_error == SSL_ERROR_WANT_READ || ssl_error == SSL_ERROR_WANT_WRITE)
-    return TRUE;
-
-  g_propagate_error (error, openssl_error ("GF3206 TLS handshake failed"));
-  return FALSE;
-}
-
-static GByteArray *
-tls_drain (FpiDeviceGoodix55a2 *self,
-           GError             **error)
-{
-  GByteArray *result = g_byte_array_new ();
-  guint8 buffer[1024];
-
-  while (BIO_ctrl_pending (self->wbio))
-    {
-      gint length = BIO_read (self->wbio, buffer, sizeof (buffer));
-
-      if (length <= 0)
-        {
-          g_byte_array_unref (result);
-          g_propagate_error (error,
-                             openssl_error ("Failed to drain GF3206 TLS"));
-          return NULL;
-        }
-      g_byte_array_append (result, buffer, length);
-    }
-
-  return result;
-}
 
 enum capture_states
 {
@@ -689,14 +534,16 @@ capture_run_state (FpiSsm *ssm,
         reply = g_ptr_array_index (self->last_replies, 1);
         if (!goodix_tls_parse_image_reply (reply->data, reply->len,
                                            &tls_payload, &tls_len, &error) ||
-            !tls_feed (self, tls_payload, tls_len, &error))
+            !goodix_tls_session_feed (self->tls_session, tls_payload,
+                                      tls_len, &error))
           goto capture_failure;
 
         while (plaintext->len < GOODIX55A2_PLAINTEXT_SIZE)
           {
             guint8 buffer[GOODIX55A2_PLAINTEXT_SIZE];
-            gint length = SSL_read (self->ssl, buffer,
-                                    GOODIX55A2_PLAINTEXT_SIZE - plaintext->len);
+            gssize length = goodix_tls_session_read (
+              self->tls_session, buffer,
+              GOODIX55A2_PLAINTEXT_SIZE - plaintext->len, &error);
 
             if (length > 0)
               {
@@ -704,7 +551,7 @@ capture_run_state (FpiSsm *ssm,
                 continue;
               }
 
-            if (SSL_get_error (self->ssl, length) == SSL_ERROR_WANT_READ)
+            if (length == 0)
               {
                 g_set_error_literal (&error, FP_DEVICE_ERROR,
                                      FP_DEVICE_ERROR_PROTO,
@@ -712,8 +559,6 @@ capture_run_state (FpiSsm *ssm,
                 goto capture_failure;
               }
 
-            g_clear_error (&error);
-            error = openssl_error ("Failed to decrypt GF3206 image");
             goto capture_failure;
           }
 
@@ -1105,7 +950,10 @@ open_run_state (FpiSsm *ssm,
       }
 
     case OPEN_TLS_PREPARE:
-      if (!tls_prepare (self, &error))
+      g_clear_pointer (&self->tls_session, goodix_tls_session_free);
+      self->tls_session = goodix_tls_session_new (
+        self->tls_psk, GOODIX_TLS_SESSION_IDENTITY, &error);
+      if (!self->tls_session)
         goto failure;
       fpi_ssm_next_state (ssm);
       break;
@@ -1136,11 +984,13 @@ open_run_state (FpiSsm *ssm,
         reply = g_ptr_array_index (self->last_replies, 1);
         if (!goodix_tls_parse_tls_reply (reply->data, reply->len,
                                          &payload, &payload_len, &error) ||
-            !tls_feed (self, payload, payload_len, &error) ||
-            !tls_handshake_step (self, &error))
+            !goodix_tls_session_feed (self->tls_session, payload,
+                                      payload_len, &error) ||
+            !goodix_tls_session_handshake_step (self->tls_session, &error))
           goto failure;
 
-        server_flight = tls_drain (self, &error);
+        server_flight = goodix_tls_session_drain (self->tls_session,
+                                                  &error);
         if (!server_flight || server_flight->len == 0)
           {
             if (!error)
@@ -1176,11 +1026,13 @@ open_run_state (FpiSsm *ssm,
 
             if (!goodix_tls_parse_tls_reply (reply->data, reply->len,
                                              &payload, &payload_len, &error) ||
-                !tls_feed (self, payload, payload_len, &error) ||
-                !tls_handshake_step (self, &error))
+                !goodix_tls_session_feed (self->tls_session, payload,
+                                          payload_len, &error) ||
+                !goodix_tls_session_handshake_step (self->tls_session,
+                                                    &error))
               goto failure;
           }
-        if (!self->tls_ready)
+        if (!goodix_tls_session_is_ready (self->tls_session))
           {
             g_set_error_literal (&error, FP_DEVICE_ERROR,
                                  FP_DEVICE_ERROR_PROTO,
@@ -1188,7 +1040,8 @@ open_run_state (FpiSsm *ssm,
             goto failure;
           }
 
-        server_flight = tls_drain (self, &error);
+        server_flight = goodix_tls_session_drain (self->tls_session,
+                                                  &error);
         if (!server_flight || server_flight->len == 0)
           {
             if (!error)
@@ -1443,7 +1296,7 @@ open_complete (FpiSsm *ssm,
   if (error)
     {
       self->psk_reset_active = FALSE;
-      tls_clear (self);
+      g_clear_pointer (&self->tls_session, goodix_tls_session_free);
       release_interface (self, NULL);
     }
 
@@ -1582,7 +1435,7 @@ dev_close (FpImageDevice *device)
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
   GError *error = NULL;
 
-  tls_clear (self);
+  g_clear_pointer (&self->tls_session, goodix_tls_session_free);
   explicit_bzero (self->tls_psk, sizeof (self->tls_psk));
   g_clear_object (&self->io_cancellable);
   g_byte_array_set_size (self->rx_buffer, 0);
@@ -2018,7 +1871,8 @@ dev_activate (FpImageDevice *device)
 {
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
 
-  if (!self->tls_ready || !self->calibration_valid)
+  if (!self->tls_session || !goodix_tls_session_is_ready (self->tls_session) ||
+      !self->calibration_valid)
     {
       fpi_image_device_activate_complete (
         device,
@@ -2150,7 +2004,7 @@ fpi_device_goodix55a2_finalize (GObject *object)
 {
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (object);
 
-  tls_clear (self);
+  g_clear_pointer (&self->tls_session, goodix_tls_session_free);
   g_clear_object (&self->io_cancellable);
   g_clear_pointer (&self->rx_buffer, g_byte_array_unref);
   g_clear_pointer (&self->last_replies, g_ptr_array_unref);

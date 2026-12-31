@@ -13,6 +13,7 @@
 
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix55a2-secrets.h"
+#include "drivers/goodix-tls-session.h"
 #include "drivers/goodix55a2-psk-provision.h"
 #include "goodix_proto_ref.h"
 #include "fp-device.h"
@@ -1017,6 +1018,129 @@ test_framing_cross_implementation (void)
     }
 }
 
+static unsigned int
+loopback_psk_cb (SSL                *ssl,
+                 const char         *hint,
+                 char               *identity,
+                 unsigned int        max_identity_len,
+                 unsigned char      *psk,
+                 unsigned int        max_psk_len)
+{
+  (void) ssl;
+  if ((hint && g_strcmp0 (hint, GOODIX_TLS_SESSION_IDENTITY) != 0) ||
+      max_psk_len < GOODIX_TLS_SESSION_PSK_LEN ||
+      max_identity_len < strlen (GOODIX_TLS_SESSION_IDENTITY) + 1)
+    return 0;
+  strcpy (identity, GOODIX_TLS_SESSION_IDENTITY);
+  memset (psk, 0, GOODIX_TLS_SESSION_PSK_LEN);
+  return GOODIX_TLS_SESSION_PSK_LEN;
+}
+
+static void
+test_tls_session_loopback (void)
+{
+  guint8 zero_psk[GOODIX_TLS_SESSION_PSK_LEN] = { 0 };
+  GError *error = NULL;
+  GoodixTlsSession *server = NULL;
+  SSL_CTX *client_ctx;
+  SSL *client;
+  BIO *client_rbio;
+  BIO *client_wbio;
+  guint8 buffer[256];
+  gsize client_len;
+  gssize n;
+  guint8 plain[64];
+
+  server = goodix_tls_session_new (zero_psk, GOODIX_TLS_SESSION_IDENTITY,
+                                   &error);
+  g_assert_nonnull (server);
+  g_assert_no_error (error);
+  g_assert_false (goodix_tls_session_is_ready (server));
+
+  client_ctx = SSL_CTX_new (TLS_client_method ());
+  g_assert_nonnull (client_ctx);
+  SSL_CTX_set_min_proto_version (client_ctx, TLS1_2_VERSION);
+  SSL_CTX_set_max_proto_version (client_ctx, TLS1_2_VERSION);
+  SSL_CTX_set_cipher_list (client_ctx, GOODIX_TLS_SESSION_CIPHER);
+  SSL_CTX_set_psk_client_callback (client_ctx, loopback_psk_cb);
+  SSL_CTX_set_default_verify_paths (client_ctx);
+  SSL_CTX_set_verify (client_ctx, SSL_VERIFY_NONE, NULL);
+
+  client = SSL_new (client_ctx);
+  client_rbio = BIO_new (BIO_s_mem ());
+  client_wbio = BIO_new (BIO_s_mem ());
+  g_assert_true (client && client_rbio && client_wbio);
+  SSL_set_bio (client, client_rbio, client_wbio);
+  SSL_set_connect_state (client);
+
+  /* Drive both sides flight-by-flight through the session pump. */
+  for (guint round = 0; round < 8 && !goodix_tls_session_is_ready (server);
+       round++)
+    {
+      int result = SSL_connect (client);
+      if (result != 1)
+        {
+          int ssl_error = SSL_get_error (client, result);
+          g_assert_true (ssl_error == SSL_ERROR_WANT_READ ||
+                         ssl_error == SSL_ERROR_WANT_WRITE);
+        }
+      client_len = BIO_ctrl_pending (client_wbio);
+      if (client_len > 0)
+        {
+          GByteArray *flight = g_byte_array_new ();
+          while (BIO_ctrl_pending (client_wbio) > 0)
+            {
+              gint len = BIO_read (client_wbio, buffer, sizeof (buffer));
+              g_assert_cmpint (len, >, 0);
+              g_byte_array_append (flight, buffer, len);
+            }
+          g_assert_true (goodix_tls_session_feed (
+            server, flight->data, flight->len, &error));
+          g_assert_no_error (error);
+          g_byte_array_unref (flight);
+        }
+      g_assert_true (goodix_tls_session_handshake_step (server, &error));
+      g_assert_no_error (error);
+      {
+        GByteArray *reply = goodix_tls_session_drain (server, &error);
+        g_assert_nonnull (reply);
+        g_assert_no_error (error);
+        if (reply->len > 0)
+          g_assert_cmpint (BIO_write (client_rbio, reply->data, reply->len),
+                           ==, (gint) reply->len);
+        g_byte_array_unref (reply);
+      }
+    }
+  g_assert_true (goodix_tls_session_is_ready (server));
+
+  /* Application data: client writes, server reads via the pump. */
+  for (guint i = 0; i < sizeof (plain); i++)
+    plain[i] = (guint8) i;
+  g_assert_cmpint (SSL_write (client, plain, sizeof (plain)),
+                   ==, (gint) sizeof (plain));
+  {
+    GByteArray *flight = g_byte_array_new ();
+    while (BIO_ctrl_pending (client_wbio) > 0)
+      {
+        gint len = BIO_read (client_wbio, buffer, sizeof (buffer));
+        g_assert_cmpint (len, >, 0);
+        g_byte_array_append (flight, buffer, len);
+      }
+    g_assert_true (goodix_tls_session_feed (server, flight->data,
+                                           flight->len, &error));
+    g_assert_no_error (error);
+    g_byte_array_unref (flight);
+  }
+  n = goodix_tls_session_read (server, buffer, sizeof (buffer), &error);
+  g_assert_no_error (error);
+  g_assert_cmpint (n, ==, (gssize) sizeof (plain));
+  g_assert_cmpmem (buffer, sizeof (plain), plain, sizeof (plain));
+
+  goodix_tls_session_free (server);
+  SSL_free (client);
+  SSL_CTX_free (client_ctx);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1067,6 +1191,8 @@ main (int argc, char *argv[])
                    test_unpack_bad_length);
   g_test_add_func ("/goodix55a2/protocol/framing-cross-implementation",
                    test_framing_cross_implementation);
+  g_test_add_func ("/goodix55a2/tls/session-loopback",
+                   test_tls_session_loopback);
 
   return g_test_run ();
 }
