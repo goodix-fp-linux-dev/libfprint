@@ -1010,6 +1010,7 @@ open_run_state (FpiSsm *ssm,
         const guint8 *payload;
         gsize payload_len;
         gboolean psk_matches;
+        g_autofree gchar *remedy = NULL;
 
         if (!check_command_replies (self, 0xe4, 2,
                                     &payload, &payload_len, &error))
@@ -1032,15 +1033,22 @@ open_run_state (FpiSsm *ssm,
                 /* A zero-PSK reset cannot complete while a custom key file
                  * is selected: after zeroing the sensor the driver would
                  * still expect the custom hash. */
-                g_set_error (
-                  &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
+                remedy = g_strdup_printf (
                   "GF3206 sensor PSK does not match the key file; the "
-                  "sensor may have been re-paired by Windows. Re-run the "
-                  "Windows PSK recovery tool, or remove/rename %s (and "
-                  "unset %s) before arming a zero-PSK reset with "
-                  "goodix55a2-psk-tool request-reset",
+                  "sensor may have been re-paired by Windows. To fix: "
+                  "(1) keep Windows Hello - re-run the read-only recovery "
+                  "at /usr/share/goodix55a2/recover_windows_psk.py and "
+                  "update %s; or (2) switch to the Linux zero PSK - "
+                  "remove/rename %s and unset %s, then run "
+                  "\"sudo goodix55a2-psk-tool request-reset\" and retry "
+                  "authentication (or stop fprintd and run "
+                  "\"sudo goodix55a2-psk-tool reset-zero-psk\").",
+                  GOODIX55A2_PSK_FILE_DEFAULT,
                   GOODIX55A2_PSK_FILE_DEFAULT,
                   GOODIX55A2_PSK_FILE_ENV);
+                fp_warn ("%s", remedy);
+                g_set_error (&error, FP_DEVICE_ERROR,
+                             FP_DEVICE_ERROR_NOT_SUPPORTED, "%s", remedy);
                 goto failure;
               }
 
@@ -1057,16 +1065,23 @@ open_run_state (FpiSsm *ssm,
                 break;
               }
 
-            g_set_error (
-              &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
-              "GF3206 sensor is not provisioned with the zero PSK. "
-              "Either run \"sudo goodix55a2-psk-tool reset-zero-psk\" "
-              "(stop fprintd first), or run \"sudo goodix55a2-psk-tool "
-              "request-reset\" and retry authentication so the driver "
-              "repairs it in place; alternatively supply the Windows PSK "
-              "via %s (default %s)",
-              GOODIX55A2_PSK_FILE_ENV,
-              GOODIX55A2_PSK_FILE_DEFAULT);
+            remedy = g_strdup_printf (
+              "GF3206 sensor PSK does not match the zero PSK this driver "
+              "uses by default. To fix: (1) keep Windows Hello pairing - "
+              "recover the Windows-paired PSK read-only with "
+              "/usr/share/goodix55a2/recover_windows_psk.py and install it "
+              "as %s (or set %s); or (2) Linux-only zero-PSK reset, which "
+              "BREAKS Windows Hello - run "
+              "\"sudo goodix55a2-psk-tool request-reset\" then retry "
+              "fingerprint authentication so the driver repairs the sensor "
+              "in place without stopping fprintd, or stop fprintd and run "
+              "\"sudo goodix55a2-psk-tool reset-zero-psk\". Diagnostics: "
+              "goodix55a2-psk-tool status/check; see journalctl -u fprintd.",
+              GOODIX55A2_PSK_FILE_DEFAULT,
+              GOODIX55A2_PSK_FILE_ENV);
+            fp_warn ("%s", remedy);
+            g_set_error (&error, FP_DEVICE_ERROR,
+                         FP_DEVICE_ERROR_NOT_SUPPORTED, "%s", remedy);
             goto failure;
           }
 
