@@ -13,6 +13,7 @@
 
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix55a2-secrets.h"
+#include "drivers/goodix55a2-psk-provision.h"
 #include "fp-device.h"
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -532,6 +533,419 @@ test_pmk_hash_check (void)
   g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
 }
 
+/* ------------------------------------------------------------------ */
+/* Characterization / golden vectors added for the Goodix TLS          */
+/* consolidation. These pin the wire format and pure helpers so a      */
+/* unified core/profile refactor must preserve identical output.       */
+/* ------------------------------------------------------------------ */
+
+static void
+test_zero_psk_hash_literal (void)
+{
+  /* Must stay byte-identical to the Python ZERO_PSK_HASH / bridge PMK_HASH. */
+  static const guint8 expected[32] = {
+    0x81, 0xb8, 0xff, 0x49, 0x06, 0x12, 0x02, 0x2a,
+    0x12, 0x1a, 0x94, 0x49, 0xee, 0x3a, 0xad, 0x27,
+    0x92, 0xf3, 0x2b, 0x9f, 0x31, 0x41, 0x18, 0x2c,
+    0xd0, 0x10, 0x19, 0x94, 0x5e, 0xe5, 0x03, 0x61,
+  };
+
+  g_assert_cmpmem (goodix55a2_zero_psk_hash (), 32, expected, 32);
+}
+
+static void
+test_command_framing_vectors (void)
+{
+  /* Exact pack(proto(cmd, payload)) prefixes from the authoritative
+   * goodix55a2_device.py implementation (packets are zero-padded to 64). */
+  static const guint8 p_a2[] = { 0x05, 0x14 };
+  static const guint8 w_a2[] = {
+    0xa0, 0x06, 0x00, 0xa6, 0xa2, 0x03, 0x00, 0x05, 0x14, 0xec,
+  };
+  static const guint8 p_e4[] = {
+    0x07, 0x00, 0x02, 0xbb, 0x00, 0x00, 0x00, 0x00,
+  };
+  static const guint8 w_e4[] = {
+    0xa0, 0x0c, 0x00, 0xac, 0xe4, 0x09, 0x00,
+    0x07, 0x00, 0x02, 0xbb, 0x00, 0x00, 0x00, 0x00, 0xf9,
+  };
+  static const guint8 p_20[] = { 0x01, 0x00 };
+  static const guint8 w_20[] = {
+    0xa0, 0x06, 0x00, 0xa6, 0x20, 0x03, 0x00, 0x01, 0x00, 0x86,
+  };
+  static const guint8 p_d0[] = { 0x00, 0x00 };
+  static const guint8 w_d0[] = {
+    0xa0, 0x06, 0x00, 0xa6, 0xd0, 0x03, 0x00, 0x00, 0x00, 0xd7,
+  };
+
+  struct vector {
+    guint8        cmd;
+    const guint8 *payload;
+    gsize         payload_len;
+    const guint8 *want;
+    gsize         want_len;
+  };
+  static const struct vector vectors[] = {
+    { 0xa2, p_a2, sizeof (p_a2), w_a2, sizeof (w_a2) },
+    { 0xe4, p_e4, sizeof (p_e4), w_e4, sizeof (w_e4) },
+    { 0x20, p_20, sizeof (p_20), w_20, sizeof (w_20) },
+    { 0xd0, p_d0, sizeof (p_d0), w_d0, sizeof (w_d0) },
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (vectors); i++)
+    {
+      g_autoptr(GByteArray) packet =
+        goodix55a2_build_command (vectors[i].cmd, vectors[i].payload,
+                                  vectors[i].payload_len);
+      g_assert_nonnull (packet);
+      g_assert_cmpuint (packet->len, ==, 64);
+      g_assert_cmpmem (packet->data, vectors[i].want_len,
+                       vectors[i].want, vectors[i].want_len);
+      for (gsize b = vectors[i].want_len; b < packet->len; b++)
+        g_assert_cmpuint (packet->data[b], ==, 0);
+    }
+}
+
+static void
+test_tls_container_roundtrip (void)
+{
+  static const guint8 tls_payload[] = {
+    0x16, 0x03, 0x03, 0x00, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05,
+  };
+  static const guint8 want_header[] = { 0xb0, 0x0a, 0x00, 0xba };
+  g_autoptr(GByteArray) packet =
+    goodix55a2_build_tls (tls_payload, sizeof (tls_payload));
+  const guint8 *parsed = NULL;
+  gsize parsed_len = 0;
+  g_autoptr(GError) error = NULL;
+
+  g_assert_nonnull (packet);
+  g_assert_cmpuint (packet->len, ==, 64);
+  g_assert_cmpmem (packet->data, 4, want_header, 4);
+  g_assert_cmpmem (packet->data + 4, sizeof (tls_payload),
+                   tls_payload, sizeof (tls_payload));
+
+  /* The parser takes the LOGICAL length (header + payload), not the 64-byte
+   * padded USB transfer. */
+  g_assert_true (goodix55a2_parse_tls_reply (packet->data,
+                                             4 + sizeof (tls_payload),
+                                             &parsed, &parsed_len, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (parsed_len, ==, sizeof (tls_payload));
+  g_assert_cmpmem (parsed, parsed_len, tls_payload, sizeof (tls_payload));
+}
+
+static void
+test_container_validation_matrix (void)
+{
+  /* type a0, length field 6 -> logical length 10. */
+  guint8 valid[10] = {
+    0xa0, 0x06, 0x00, 0xa6, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+  };
+  g_autoptr(GError) error = NULL;
+
+  g_assert_true (goodix55a2_validate_container (valid, sizeof (valid),
+                                                0xa0, &error));
+  g_assert_no_error (error);
+
+  g_assert_false (goodix55a2_validate_container (valid, 3, 0xa0, &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+  g_clear_error (&error);
+
+  {
+    guint8 bad_type[sizeof (valid)];
+    memcpy (bad_type, valid, sizeof (valid));
+    bad_type[0] = 0xb2;
+    g_assert_false (goodix55a2_validate_container (bad_type, sizeof (bad_type),
+                                                   0xa0, &error));
+    g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+    g_clear_error (&error);
+  }
+
+  {
+    guint8 bad_cksum[sizeof (valid)];
+    memcpy (bad_cksum, valid, sizeof (valid));
+    bad_cksum[3] ^= 0xff;
+    g_assert_false (goodix55a2_validate_container (bad_cksum,
+                                                   sizeof (bad_cksum),
+                                                   0xa0, &error));
+    g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+    g_clear_error (&error);
+  }
+
+  g_assert_false (goodix55a2_validate_container (valid, sizeof (valid) - 1,
+                                                 0xa0, &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+  g_clear_error (&error);
+
+  g_assert_false (goodix55a2_validate_container (valid, sizeof (valid) + 1,
+                                                 0xa0, &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+}
+
+static void
+test_psk_tlv_layout (void)
+{
+  /* Documents the preset-PSK TLV 0xbb020007 wire contract independently of
+   * goodix55a2_check_pmk_hash(). */
+  static const guint8 query[8] = {
+    0x07, 0x00, 0x02, 0xbb, 0x00, 0x00, 0x00, 0x00,
+  };
+  static const guint8 reply_prefix[9] = {
+    0x00, 0x07, 0x00, 0x02, 0xbb, 0x20, 0x00, 0x00, 0x00,
+  };
+  guint32 tag;
+  guint32 length;
+
+  tag = (guint32) query[0] | ((guint32) query[1] << 8) |
+        ((guint32) query[2] << 16) | ((guint32) query[3] << 24);
+  g_assert_cmphex (tag, ==, 0xbb020007u);
+
+  g_assert_cmpuint (reply_prefix[0], ==, 0x00); /* status */
+  tag = (guint32) reply_prefix[1] | ((guint32) reply_prefix[2] << 8) |
+        ((guint32) reply_prefix[3] << 16) |
+        ((guint32) reply_prefix[4] << 24);
+  length = (guint32) reply_prefix[5] | ((guint32) reply_prefix[6] << 8) |
+           ((guint32) reply_prefix[7] << 16) |
+           ((guint32) reply_prefix[8] << 24);
+  g_assert_cmphex (tag, ==, 0xbb020007u);
+  g_assert_cmpuint (length, ==, 32);
+}
+
+static void
+test_finger_metrics_synthetic (void)
+{
+  const guint interior =
+    (GOODIX55A2_IMAGE_HEIGHT - 2) * (GOODIX55A2_IMAGE_WIDTH - 2);
+  g_autofree guint16 *frame = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  gdouble mean = -1.0;
+  gdouble active = -1.0;
+
+  /* All zero. */
+  goodix55a2_finger_metrics (frame, &mean, &active);
+  g_assert_cmpfloat (mean, ==, 0.0);
+  g_assert_cmpfloat (active, ==, 0.0);
+
+  /* Uniform 100 -> mean 100, every interior pixel "active" (>24). */
+  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+    frame[i] = 100;
+  goodix55a2_finger_metrics (frame, &mean, &active);
+  g_assert_cmpfloat (mean, ==, 100.0);
+  g_assert_cmpfloat (active, ==, 1.0);
+
+  /* Uniform 24 -> strict threshold means nothing is active. */
+  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+    frame[i] = 24;
+  goodix55a2_finger_metrics (frame, &mean, &active);
+  g_assert_cmpfloat (mean, ==, 24.0);
+  g_assert_cmpfloat (active, ==, 0.0);
+
+  /* Exactly half of the interior pixels at 25. */
+  memset (frame, 0, GOODIX55A2_IMAGE_PIXELS * sizeof (guint16));
+  guint set = 0;
+  for (guint y = 1; y + 1 < GOODIX55A2_IMAGE_HEIGHT; y++)
+    for (guint x = 1; x + 1 < GOODIX55A2_IMAGE_WIDTH; x++)
+      if (set++ < interior / 2)
+        frame[y * GOODIX55A2_IMAGE_WIDTH + x] = 25;
+  goodix55a2_finger_metrics (frame, &mean, &active);
+  g_assert_cmpfloat (active, ==, 0.5);
+  g_assert_cmpfloat (mean, ==, 12.5);
+}
+
+static void
+test_crop_stripe_corners (void)
+{
+  g_autofree guint8 *full = g_new0 (guint8, GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint8 *stripe = g_new0 (guint8, GOODIX55A2_STRIPE_PIXELS);
+
+  /* Paint every source cell outside the crop rectangle with a sentinel that
+   * must never appear in the stripe. */
+  for (guint y = 0; y < GOODIX55A2_IMAGE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_IMAGE_WIDTH; x++)
+      {
+        gboolean inside =
+          y >= GOODIX55A2_STRIPE_CROP_Y &&
+          y < GOODIX55A2_STRIPE_CROP_Y + GOODIX55A2_STRIPE_HEIGHT &&
+          x >= GOODIX55A2_STRIPE_CROP_X &&
+          x < GOODIX55A2_STRIPE_CROP_X + GOODIX55A2_STRIPE_WIDTH;
+        if (!inside)
+          full[y * GOODIX55A2_IMAGE_WIDTH + x] = 77;
+      }
+
+  /* Three known source corners. */
+  full[3 * GOODIX55A2_IMAGE_WIDTH + 4] = 11;   /* -> stripe (0,0) */
+  full[50 * GOODIX55A2_IMAGE_WIDTH + 171] = 22; /* -> (47,167) last px */
+  full[20 * GOODIX55A2_IMAGE_WIDTH + 100] = 33;  /* -> (17,96) */
+
+  goodix55a2_crop_stripe (full, stripe);
+
+  g_assert_cmpuint (stripe[0], ==, 11);
+  g_assert_cmpuint (stripe[47 * GOODIX55A2_STRIPE_WIDTH + 167], ==, 22);
+  g_assert_cmpuint (stripe[17 * GOODIX55A2_STRIPE_WIDTH + 96], ==, 33);
+  for (guint i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
+    g_assert_cmpuint (stripe[i], !=, 77);
+}
+
+static GSList *
+make_constant_stripes (guint count,
+                       guint8 value)
+{
+  GSList *frames = NULL;
+
+  for (guint i = 0; i < count; i++)
+    {
+      struct fpi_frame *f =
+        g_malloc0 (sizeof (*f) + GOODIX55A2_STRIPE_PIXELS);
+      memset (f->data, value, GOODIX55A2_STRIPE_PIXELS);
+      frames = g_slist_append (frames, f);
+    }
+  return frames;
+}
+
+static void
+test_assemble_boundaries (void)
+{
+  GSList *one = make_constant_stripes (1, 40);
+  g_autoptr(FpImage) img1 = goodix55a2_assemble_swipe (one);
+  g_assert_nonnull (img1);
+  g_assert_cmpuint (img1->width, ==, GOODIX55A2_STRIPE_WIDTH);
+  g_assert_cmpuint (img1->height, ==, GOODIX55A2_STRIPE_HEIGHT);
+  g_slist_free_full (one, g_free);
+
+  GSList *sixty = make_constant_stripes (GOODIX55A2_SWIPE_MAX_STRIPES, 41);
+  g_autoptr(FpImage) img60 = goodix55a2_assemble_swipe (sixty);
+  g_assert_nonnull (img60);
+  g_assert_cmpuint (img60->width, ==, GOODIX55A2_STRIPE_WIDTH);
+  g_assert_cmpuint (img60->height, ==,
+                    GOODIX55A2_STRIPE_HEIGHT * GOODIX55A2_SWIPE_MAX_STRIPES);
+  g_slist_free_full (sixty, g_free);
+}
+
+static void
+test_unpack_bad_length (void)
+{
+  g_autofree guint8 *packed = g_malloc0 (GOODIX55A2_PACKED_FRAME_SIZE);
+  g_autofree guint16 *out = g_new0 (guint16, GOODIX55A2_IMAGE_PIXELS);
+  g_autoptr(GError) error = NULL;
+
+  g_assert_false (goodix55a2_unpack_frame (packed,
+                                           GOODIX55A2_PACKED_FRAME_SIZE - 1,
+                                           out, &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+  g_clear_error (&error);
+
+  g_assert_false (goodix55a2_unpack_frame (packed, 0, out, &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+}
+
+static void
+write_key_file (const char *path,
+                const char *contents)
+{
+  g_autoptr(GError) error = NULL;
+  g_assert_true (g_file_set_contents (path, contents, -1, &error));
+  g_assert_no_error (error);
+}
+
+/* 32 copies of one byte -> a 64-char hex line. */
+static char *
+hex_repeat (guint8 value)
+{
+  GString *s = g_string_sized_new (64);
+
+  for (guint i = 0; i < GOODIX55A2_PSK_LEN; i++)
+    g_string_append_printf (s, "%02x", value);
+  return g_string_free (s, FALSE);
+}
+
+static void
+test_psk_file_edge_cases (void)
+{
+  g_autofree char *dir = g_dir_make_tmp ("goodix55a2-psk-edge-XXXXXX", NULL);
+  g_autofree char *path = g_build_filename (dir, "psk.hex", NULL);
+  g_autofree char *aa = hex_repeat (0xAA);
+  g_autofree char *bb = hex_repeat (0xBB);
+  g_autofree char *one11 = hex_repeat (0x11);
+  g_autofree char *two22 = hex_repeat (0x22);
+  g_autofree char *zero1 = hex_repeat (0x01);
+  g_autofree char *zero2 = hex_repeat (0x02);
+  g_autofree char *lower = g_strdup_printf ("%s\n%s\n", aa, bb);
+  g_autofree char *upper = g_ascii_strup (lower, -1);
+  guint8 psk[GOODIX55A2_PSK_LEN];
+  guint8 hash[GOODIX55A2_PSK_LEN];
+  g_autoptr(GError) error = NULL;
+
+  /* Uppercase hex is accepted. */
+  write_key_file (path, upper);
+  g_assert_true (goodix55a2_psk_load_file (path, psk, hash, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (psk[0], ==, 0xAA);
+  g_assert_cmpuint (psk[31], ==, 0xAA);
+  g_assert_cmpuint (hash[0], ==, 0xBB);
+  g_assert_cmpuint (hash[31], ==, 0xBB);
+
+  /* Leading/trailing spaces and CRLF are tolerated. */
+  {
+    g_autofree char *spaced =
+      g_strdup_printf ("  %s  \r\n\t%s\t\r\n", one11, two22);
+    write_key_file (path, spaced);
+    g_assert_true (goodix55a2_psk_load_file (path, psk, hash, &error));
+    g_assert_no_error (error);
+    g_assert_cmpuint (psk[0], ==, 0x11);
+    g_assert_cmpuint (hash[0], ==, 0x22);
+  }
+
+  /* A third line is ignored (split with a limit of 3). */
+  {
+    g_autofree char *three =
+      g_strdup_printf ("%s\n%s\n# comment\n", zero1, zero2);
+    write_key_file (path, three);
+    g_assert_true (goodix55a2_psk_load_file (path, psk, hash, &error));
+    g_assert_no_error (error);
+  }
+
+  /* One line is rejected. */
+  write_key_file (path, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+  g_assert_false (goodix55a2_psk_load_file (path, psk, hash, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+
+  /* 63-char key line rejected. */
+  write_key_file (path,
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n");
+  g_assert_false (goodix55a2_psk_load_file (path, psk, hash, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+
+  /* Non-hex rejected. */
+  write_key_file (path,
+    "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n"
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n");
+  g_assert_false (goodix55a2_psk_load_file (path, psk, hash, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+
+  /* A directory path is a load error. */
+  g_assert_false (goodix55a2_psk_load_file (dir, psk, hash, &error));
+  g_assert_nonnull (error);
+}
+
+static void
+test_consent_token_contract (void)
+{
+  g_assert_cmpstr (GOODIX55A2_PSK_RESET_REQUEST_MAGIC, ==,
+                   "GOODIX55A2_RESET_ZERO_PSK_REQUEST_V1");
+  g_assert_true (g_str_has_prefix (GOODIX55A2_PSK_RESET_REQUEST_PATH,
+                                   "/var/lib/fprint"));
+  g_assert_true (g_str_has_suffix (GOODIX55A2_PSK_RESET_REQUEST_PATH,
+                                   "/goodix55a2/reset-zero-psk.request"));
+  /* Intentionally do NOT call goodix55a2_reset_request_consume(): the path is
+   * the real administrator token location. The present()/consume() lifecycle
+   * is covered by an external harness; a hermetic test needs a redirected
+   * GOODIX55A2_FPRINT_STATE_DIR build. */
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -556,6 +970,30 @@ main (int argc, char *argv[])
   g_test_add_func ("/goodix55a2/image/real-fixture", test_real_fixture);
   g_test_add_func ("/goodix55a2/psk/load-and-select", test_psk_load_and_select);
   g_test_add_func ("/goodix55a2/psk/pmk-hash-check", test_pmk_hash_check);
+
+  /* Golden/characterization vectors for the consolidation. */
+  g_test_add_func ("/goodix55a2/psk/zero-hash-literal",
+                   test_zero_psk_hash_literal);
+  g_test_add_func ("/goodix55a2/psk/file-edge-cases",
+                   test_psk_file_edge_cases);
+  g_test_add_func ("/goodix55a2/psk/consent-token-contract",
+                   test_consent_token_contract);
+  g_test_add_func ("/goodix55a2/protocol/framing-vectors",
+                   test_command_framing_vectors);
+  g_test_add_func ("/goodix55a2/protocol/tls-container-roundtrip",
+                   test_tls_container_roundtrip);
+  g_test_add_func ("/goodix55a2/protocol/container-validation-matrix",
+                   test_container_validation_matrix);
+  g_test_add_func ("/goodix55a2/protocol/psk-tlv-layout",
+                   test_psk_tlv_layout);
+  g_test_add_func ("/goodix55a2/image/finger-metrics-synthetic",
+                   test_finger_metrics_synthetic);
+  g_test_add_func ("/goodix55a2/image/crop-stripe-corners",
+                   test_crop_stripe_corners);
+  g_test_add_func ("/goodix55a2/image/assemble-boundaries",
+                   test_assemble_boundaries);
+  g_test_add_func ("/goodix55a2/image/unpack-bad-length",
+                   test_unpack_bad_length);
 
   return g_test_run ();
 }
