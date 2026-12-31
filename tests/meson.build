@@ -163,6 +163,12 @@ if 'virtual_image' in drivers
     ]
 endif
 
+if 'goodix511' in drivers
+    unit_tests += [
+        'goodix511',
+    ]
+endif
+
 unit_tests_deps = { 'fpi-assembling' : [cairo_dep] }
 
 test_config = configuration_data()
@@ -209,6 +215,14 @@ foreach test_name: unit_tests
 
         # Verbatim community goodixtls framing encoder for equivalence KATs.
         test_extra_sources += 'goodix_proto_ref.c'
+    endif
+    if test_name == 'goodix511'
+        test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
     endif
     test_exe = executable(basename,
         sources: [basename + '.c', test_config_h] + test_extra_sources,

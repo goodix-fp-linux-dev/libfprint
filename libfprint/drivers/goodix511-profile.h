@@ -1,0 +1,49 @@
+/*
+ * Goodix 27c6:5110 / 27c6:5117 (511 family) — static profile data.
+ *
+ * Geometry descriptor, FDT payload, 256-byte config blob and the
+ * vendor-default PSK reference. Kept separate from goodix511.c so the
+ * unit test can link the profile data without pulling in the GObject
+ * driver.
+ *
+ * Both PIDs share one profile: the survey source (PR #50) lists
+ * 27c6:5110 and 27c6:5117 in a single id_table with no per-PID
+ * branching anywhere in the driver, the config, the PSK constants or
+ * the image pipeline.
+ *
+ * Copyright (C) 2021 Alexander Meiler, Matthieu CHARETTE, Alireza S.N.
+ * Copyright (C) 2026 Elvin Starry (port)
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ */
+
+#pragma once
+
+#include <glib.h>
+
+#include "goodix-tls-image.h"
+
+/* Sensor scan window: 88x80 wire pixels, 4 pixels per 6-byte group. */
+#define GOODIX511_WIDTH        64
+#define GOODIX511_HEIGHT       80
+#define GOODIX511_SCAN_WIDTH   88
+#define GOODIX511_SCAN_HEIGHT  80
+#define GOODIX511_FRAME_SIZE   (GOODIX511_SCAN_WIDTH * GOODIX511_SCAN_HEIGHT)
+/* Header + rows only; the wire frame adds a 5-byte trailer. */
+#define GOODIX511_PACKED_SIZE \
+  (8 + (GOODIX511_SCAN_HEIGHT * GOODIX511_SCAN_WIDTH) / 4 * 6)
+#define GOODIX511_RAW_FRAME_SIZE (GOODIX511_PACKED_SIZE + 5)
+
+#define GOODIX511_PSK_LEN      32
+#define GOODIX511_CONFIG_LEN   256
+#define GOODIX511_RESET_NUMBER 2048
+#define GOODIX511_PSK_FLAGS    0xbb020003u
+#define GOODIX511_FIRMWARE_VERSION "GF_ST411SEC_APP_12117"
+
+extern const GoodixTlsImageGeometry GOODIX511_GEOMETRY;
+extern const guint8 goodix511_psk_0[GOODIX511_PSK_LEN];
+extern const guint8 goodix511_config[GOODIX511_CONFIG_LEN];
+extern const guint8 goodix511_fdt_mode[13];
