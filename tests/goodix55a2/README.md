@@ -23,19 +23,39 @@ recoverable biometric data, so `.gitignore` excludes them. A private copy of
 this session is kept out of tree on the recording machine
 (`~/goodix55a2-corpus/`).
 
-## Why there is no replayable `capture.pcapng` test yet
+## Pre-TLS replay test (`custom.py` + `custom.pcapng`)
 
 A full-session pcap cannot be replayed through the driver's TLS-PSK handshake:
 the host generates a fresh ServerHello random per run, so the recorded client
 `Finished` and encrypted image records fail MAC/decrypt on replay. This is the
 same limitation documented by the `goodix533c` fixture (PR #40).
 
-The committable replay target is a **finger-absent, pre-TLS `custom.pcapng`**
-covering the deterministic command sequence (firmware `0xa8`, preset-PSK hash
-`0xe4`, reset `0xa2`, OTP `0xa6`) driven by a small `custom.py` that stops
-before TLS — or a deterministic-RNG/test-key hook. The pure framing/image/PSK
-behavior is already covered by `tests/test-goodix55a2.c` (24 cases, including
-cross-implementation equivalence with the community `goodix_proto.c`).
+Instead, `custom.pcapng` is the recorded session **truncated just before the
+`0xd0` TLS-connect command** (frames 1–32): the deterministic, finger-free
+setup sequence. `custom.py` is a small raw-pyusb commander that replays the
+NOP preamble and the four RPCs — firmware `0xa8`, preset-PSK hash `0xe4`,
+reset `0xa2`, OTP `0xa6` — checking outer/inner checksums, ACK command echo,
+the `GF3206` firmware string, and the zero-PSK hash. It deliberately does not
+open the full libfprint device (whose SSM would proceed into TLS).
+
+It is registered as the `drivers:goodix55a2` meson/umockdev test and passes
+under `umockdev-run`. The IN transfer size in `custom.py` must stay `32768`
+to match the recorded URB metadata. If `pyusb` is missing the script exits
+`77`, which `umockdev-test.py` propagates as a meson skip.
+
+The pure framing/image/PSK behavior is additionally covered by
+`tests/test-goodix55a2.c` (24 cases, including cross-implementation
+equivalence with the community `goodix_proto.c`).
+
+### Re-run manually
+
+```sh
+meson test -C build --suite drivers goodix55a2 --print-errorlogs
+# or directly:
+umockdev-run -d tests/goodix55a2/device \
+  -p /sys/devices/pci0000:00/0000:00:14.0/usb3/3-7=tests/goodix55a2/custom.pcapng \
+  -- python3 tests/goodix55a2/custom.py
+```
 
 ## Re-record locally
 

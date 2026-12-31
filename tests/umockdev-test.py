@@ -107,8 +107,15 @@ def capture():
         cmp_pngs(os.path.join(tmpdir, "capture.png"), os.path.join(ddir, "capture.png"))
 
 def custom():
-    subprocess.check_call(get_umockdev_runner("custom") +
-                          ['%s' % os.path.join(ddir, "custom.py")])
+    try:
+        subprocess.check_call(get_umockdev_runner("custom") +
+                              ['%s' % os.path.join(ddir, "custom.py")])
+    except subprocess.CalledProcessError as e:
+        # A custom script may use its own optional dependencies (e.g. pyusb);
+        # let its 77 skip code reach meson instead of turning it into a failure.
+        if e.returncode == 77:
+            sys.exit(77)
+        raise
 
 try:
     if glob.glob(os.path.join(ddir, "capture.*")):
