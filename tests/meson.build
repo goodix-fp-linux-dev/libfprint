@@ -154,6 +154,7 @@ unit_tests = [
     'fpi-ssm',
     'fpi-assembling',
     'goodix55a2',
+    'goodix5503',
 ]
 
 if 'virtual_image' in drivers
@@ -218,6 +219,8 @@ foreach test_name: unit_tests
     endif
     if test_name == 'goodix511'
         test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
+    if test_name == 'goodix5503'
+        test_extra_sources += '../libfprint/drivers/goodix5503-profile.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'

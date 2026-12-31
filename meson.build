@@ -162,6 +162,7 @@ driver_helper_mapping = {
     'goodix55a2' : [ 'openssl' ],
     'goodix55x4' : [ 'openssl' ],
     'goodix511' : [ 'openssl' ],
+    'goodix5503' : [ 'openssl' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
