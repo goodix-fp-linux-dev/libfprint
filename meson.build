@@ -124,6 +124,7 @@ default_drivers = [
     'upeksonly',
     'upekts',
     'goodixmoc',
+    'goodix55a2',
     'nb1010',
     'fpcmoc',
 
@@ -158,6 +159,7 @@ driver_helper_mapping = {
     'aes4000' : [ 'aeslib', 'aes3k' ],
     'uru4000' : [ 'nss' ],
     'elanspi' : [ 'udev' ],
+    'goodix55a2' : [ 'openssl' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
@@ -220,6 +222,12 @@ foreach i : driver_helpers
         endif
 
         optional_deps += nss_dep
+    elif i == 'openssl'
+        openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
+        if not openssl_dep.found()
+            error('OpenSSL is required for @0@'.format(driver))
+        endif
+        optional_deps += openssl_dep
     elif i == 'udev'
         install_udev_rules = true
 
@@ -323,3 +331,21 @@ pkgconfig.generate(
 )
 
 summary({'Drivers': drivers, }, section: 'Drivers')
+
+# Goodix GF3206 (27c6:55a2) PSK provisioning/recovery helpers. The
+# sensor-facing check/reset is a compiled libusb tool; the Python scripts
+# handle offline Windows-DPAPI/registry recovery.
+if 'goodix55a2' in drivers
+    goodix55a2_psk_tool_dep = dependency('libusb-1.0', required: false)
+    if goodix55a2_psk_tool_dep.found()
+        executable('goodix55a2-psk-tool',
+            'libfprint/drivers/goodix55a2-psk-tool.c',
+            dependencies: goodix55a2_psk_tool_dep,
+            install: true)
+    endif
+
+    # Meson preserves the source directory name, so the parent is datadir/.
+    install_subdir('tools/goodix55a2',
+        install_dir: get_option('datadir'),
+        exclude_directories: ['__pycache__'])
+endif
