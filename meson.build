@@ -332,7 +332,20 @@ pkgconfig.generate(
 
 summary({'Drivers': drivers, }, section: 'Drivers')
 
-# Goodix GF3206 (27c6:55a2) PSK provisioning/recovery helpers.
-# Python + pyusb developer tools kept alongside the driver.
-install_subdir('tools/goodix55a2',
-    install_dir: get_option('datadir') / 'goodix55a2')
+# Goodix GF3206 (27c6:55a2) PSK provisioning/recovery helpers. The
+# sensor-facing check/reset is a compiled libusb tool; the Python scripts
+# handle offline Windows-DPAPI/registry recovery.
+if 'goodix55a2' in drivers
+    goodix55a2_psk_tool_dep = dependency('libusb-1.0', required: false)
+    if goodix55a2_psk_tool_dep.found()
+        executable('goodix55a2-psk-tool',
+            'libfprint/drivers/goodix55a2-psk-tool.c',
+            dependencies: goodix55a2_psk_tool_dep,
+            install: true)
+    endif
+
+    # Meson preserves the source directory name, so the parent is datadir/.
+    install_subdir('tools/goodix55a2',
+        install_dir: get_option('datadir'),
+        exclude_directories: ['__pycache__'])
+endif

@@ -14,8 +14,11 @@
 #include "fp-device.h"
 #include "fpi-log.h"
 #include "goodix55a2-secrets.h"
+#include "goodix55a2-psk-provision.h"
 
 #include <string.h>
+#include <unistd.h>
+#include <errno.h>
 
 /* PMK hash reported by a sensor provisioned with the all-zero PSK. */
 static const guint8 zero_psk_hash[GOODIX55A2_PSK_LEN] = {
@@ -164,4 +167,34 @@ goodix55a2_check_pmk_hash (const guint8  *payload,
 
   return memcmp (payload + sizeof (prefix), expected_hash,
                  GOODIX55A2_PSK_LEN) == 0;
+}
+
+gboolean
+goodix55a2_reset_request_present (void)
+{
+  g_autofree gchar *contents = NULL;
+  gsize length = 0;
+
+  /* The file is root-only (0700 state directory), so its presence already
+   * represents an administrator action. The magic token additionally guards
+   * against empty or accidentally-created files. */
+  if (!g_file_get_contents (GOODIX55A2_PSK_RESET_REQUEST_PATH,
+                            &contents, &length, NULL))
+    return FALSE;
+
+  if (length == 0 || length > 4096)
+    return FALSE;
+
+  return g_strstr_len (contents, (gssize) length,
+                       GOODIX55A2_PSK_RESET_REQUEST_MAGIC) != NULL;
+}
+
+void
+goodix55a2_reset_request_consume (void)
+{
+  /* One-shot: remove the consent token before the PSK write so a failed or
+   * interrupted reset can never turn into repeated automatic writes. */
+  if (unlink (GOODIX55A2_PSK_RESET_REQUEST_PATH) != 0)
+    fp_warn ("goodix55a2: could not remove PSK reset request %s: %s",
+             GOODIX55A2_PSK_RESET_REQUEST_PATH, g_strerror (errno));
 }

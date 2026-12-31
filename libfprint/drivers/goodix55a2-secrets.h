@@ -56,3 +56,15 @@ gboolean goodix55a2_check_pmk_hash (const guint8  *payload,
                                     gsize          payload_len,
                                     const guint8  *expected_hash,
                                     GError       **error);
+
+/*
+ * One-shot, consent-armed in-driver zero-PSK reset request.
+ *
+ * The standalone goodix55a2-psk-tool creates
+ * GOODIX55A2_PSK_RESET_REQUEST_PATH after the administrator explicitly
+ * confirms the Windows-Hello-breaking reset. The driver acts only when the
+ * file exists and contains the exact magic token; it consumes (unlinks) the
+ * request before performing the write.
+ */
+gboolean goodix55a2_reset_request_present (void);
+void     goodix55a2_reset_request_consume (void);

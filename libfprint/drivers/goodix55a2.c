@@ -95,6 +95,7 @@ struct _FpiDeviceGoodix55a2
   guint8         tls_psk[GOODIX55A2_PSK_LEN];
   guint8         expected_pmk_hash[GOODIX55A2_PSK_LEN];
   gboolean       psk_custom;
+  gboolean       psk_reset_active;
 
   guint          calibration_index;
   guint          calibration_target;
@@ -130,6 +131,27 @@ static const guint8 firmware_payload[] = { 0x00, 0x00 };
 static const guint8 pmk_query_payload[] = {
   0x07, 0x00, 0x02, 0xbb, 0x00, 0x00, 0x00, 0x00,
 };
+
+/* Preset-PSK write (command 0xe0), identical to the standalone
+ * goodix55a2-psk-tool and the former provisioning tool: first the fixed
+ * PSK identity TLV, then the 8-byte write header plus the 96-byte
+ * white-box blob (TLV length 0x60) that provisions the well-known
+ * all-zero PSK. The driver only sends these after an explicit, one-shot
+ * administrator consent token (see goodix55a2-psk-provision.h). */
+static const guint8 psk_id_payload[] = {
+  0x02, 0x00, 0x01, 0xbb, 0x0e, 0x00, 0x00, 0x00,
+  'A', 'A', 'A', 'A', 'B', 'B', 'B', 'B',
+  'C', 'C', 'C', 'C', 'D', 'D',
+};
+static const guint8 psk_write_prefix[] = {
+  0x03, 0x00, 0x01, 0xbb, 0x60, 0x00, 0x00, 0x00,
+};
+#define GOODIX55A2_ZERO_PSK_WB_LEN 96
+static const gchar zero_psk_wb_hex[] =
+  "ec35ae3abb45ed3f12c4751f1e5c2cc05b3c5452e9104d9f2a3118644f37a04b"
+  "6fd66b1d97cf80f1345f76c84f03ff30bb51bf308f2a9875c41e6592cd2a2f9e"
+  "60809b17b5316037b69bb2fa5d4c8ac31edb3394046ec06bbdacc57da6a756c5";
+
 static const guint8 chip_config[] = {
   0x30, 0x11, 0x60, 0x71, 0x2c, 0x9d, 0x2c, 0xc9, 0x1c, 0xe5, 0x18, 0xfd,
   0x00, 0xfd, 0x00, 0xfd, 0x03, 0xba, 0x00, 0x00, 0x80, 0xca, 0x00, 0x06,
@@ -879,6 +901,14 @@ enum open_states
   OPEN_CALIBRATION_CAPTURE,
   OPEN_CALIBRATION_COLLECT,
   OPEN_CALIBRATION_BUILD,
+
+  /* Consent-gated in-driver PSK recovery (appended so the normal open
+   * sequence and its state numbering are unchanged). */
+  OPEN_PSK_RESET_ID_SEND,
+  OPEN_PSK_RESET_ID_CHECK,
+  OPEN_PSK_RESET_BLOB_SEND,
+  OPEN_PSK_RESET_BLOB_CHECK,
+
   OPEN_NUM_STATES,
 };
 
@@ -985,10 +1015,11 @@ open_run_state (FpiSsm *ssm,
                                     &payload, &payload_len, &error))
           goto failure;
 
-        /* Never rewrite the sensor PSK here: either it already holds
-         * the selected PSK (zero, or the one from the key file), or
-         * opening fails and provisioning/Windows-PSK recovery is left
-         * to the explicit one-time tools. */
+        /* The driver never rewrites the PSK on its own. On a mismatch it
+         * fails closed unless the administrator has armed the explicit,
+         * one-shot consent token (goodix55a2-psk-tool request-reset), in
+         * which case the OPEN_PSK_RESET_* states perform the same preset
+         * PSK write as the standalone tool and then re-query the hash. */
         psk_matches = goodix55a2_check_pmk_hash (payload, payload_len,
                                                  self->expected_pmk_hash,
                                                  &error);
@@ -997,21 +1028,53 @@ open_run_state (FpiSsm *ssm,
         if (!psk_matches)
           {
             if (self->psk_custom)
-              g_set_error_literal (
-                &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
-                "GF3206 sensor PSK does not match the key file; the "
-                "sensor may have been re-paired by Windows - re-run "
-                "the Windows PSK recovery tool");
-            else
-              g_set_error (&error, FP_DEVICE_ERROR,
-                           FP_DEVICE_ERROR_NOT_SUPPORTED,
-                           "GF3206 sensor is not provisioned with the "
-                           "zero PSK; provision it once with the "
-                           "provisioning tool or supply the Windows "
-                           "PSK via %s (default %s)",
-                           GOODIX55A2_PSK_FILE_ENV,
-                           GOODIX55A2_PSK_FILE_DEFAULT);
+              {
+                /* A zero-PSK reset cannot complete while a custom key file
+                 * is selected: after zeroing the sensor the driver would
+                 * still expect the custom hash. */
+                g_set_error (
+                  &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
+                  "GF3206 sensor PSK does not match the key file; the "
+                  "sensor may have been re-paired by Windows. Re-run the "
+                  "Windows PSK recovery tool, or remove/rename %s (and "
+                  "unset %s) before arming a zero-PSK reset with "
+                  "goodix55a2-psk-tool request-reset",
+                  GOODIX55A2_PSK_FILE_DEFAULT,
+                  GOODIX55A2_PSK_FILE_ENV);
+                goto failure;
+              }
+
+            if (goodix55a2_reset_request_present ())
+              {
+                fp_warn ("GF3206 PSK mismatch with an armed reset request; "
+                         "provisioning the all-zero PSK in-process. This "
+                         "invalidates existing Windows Hello pairing.");
+                /* Consume the token before any write so the action is
+                 * strictly one-shot even if the reset sequence fails. */
+                goodix55a2_reset_request_consume ();
+                self->psk_reset_active = TRUE;
+                fpi_ssm_jump_to_state (ssm, OPEN_PSK_RESET_ID_SEND);
+                break;
+              }
+
+            g_set_error (
+              &error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_NOT_SUPPORTED,
+              "GF3206 sensor is not provisioned with the zero PSK. "
+              "Either run \"sudo goodix55a2-psk-tool reset-zero-psk\" "
+              "(stop fprintd first), or run \"sudo goodix55a2-psk-tool "
+              "request-reset\" and retry authentication so the driver "
+              "repairs it in place; alternatively supply the Windows PSK "
+              "via %s (default %s)",
+              GOODIX55A2_PSK_FILE_ENV,
+              GOODIX55A2_PSK_FILE_DEFAULT);
             goto failure;
+          }
+
+        if (self->psk_reset_active)
+          {
+            fp_info ("GF3206 in-driver zero-PSK reset verified; "
+                     "continuing device open");
+            self->psk_reset_active = FALSE;
           }
         fpi_ssm_next_state (ssm);
         break;
@@ -1237,6 +1300,93 @@ open_run_state (FpiSsm *ssm,
       fpi_ssm_mark_completed (ssm);
       break;
 
+    case OPEN_PSK_RESET_ID_SEND:
+      /* First preset-write (0xe0): the fixed PSK identity TLV. */
+      start_command (ssm, 0xe0, psk_id_payload,
+                     sizeof (psk_id_payload), 2);
+      break;
+
+    case OPEN_PSK_RESET_ID_CHECK:
+      {
+        const guint8 *reply = NULL;
+        gsize reply_len = 0;
+
+        if (!check_command_replies (self, 0xe0, 2, &reply, &reply_len,
+                                    &error) ||
+            reply_len < 1 || reply[0] != 0)
+          {
+            if (!error)
+              g_set_error_literal (&error, FP_DEVICE_ERROR,
+                                   FP_DEVICE_ERROR_PROTO,
+                                   "GF3206 PSK identity write failed");
+            goto failure;
+          }
+        fpi_ssm_next_state (ssm);
+        break;
+      }
+
+    case OPEN_PSK_RESET_BLOB_SEND:
+      {
+        guint8 wb[GOODIX55A2_ZERO_PSK_WB_LEN];
+        guint8 write_payload[sizeof (psk_write_prefix) +
+                            GOODIX55A2_ZERO_PSK_WB_LEN];
+
+        if (strlen (zero_psk_wb_hex) !=
+            GOODIX55A2_ZERO_PSK_WB_LEN * 2)
+          {
+            g_set_error_literal (&error, FP_DEVICE_ERROR,
+                                 FP_DEVICE_ERROR_PROTO,
+                                 "GF3206 internal error: bad zero-PSK blob");
+            goto failure;
+          }
+
+        for (guint i = 0; i < GOODIX55A2_ZERO_PSK_WB_LEN; i++)
+          {
+            gint hi = g_ascii_xdigit_value (zero_psk_wb_hex[2 * i]);
+            gint lo = g_ascii_xdigit_value (zero_psk_wb_hex[2 * i + 1]);
+            if (hi < 0 || lo < 0)
+              {
+                g_set_error_literal (&error, FP_DEVICE_ERROR,
+                                     FP_DEVICE_ERROR_PROTO,
+                                     "GF3206 internal error: invalid "
+                                     "zero-PSK blob hex");
+                goto failure;
+              }
+            wb[i] = (guint8) ((hi << 4) | lo);
+          }
+
+        memcpy (write_payload, psk_write_prefix,
+                sizeof (psk_write_prefix));
+        memcpy (write_payload + sizeof (psk_write_prefix), wb,
+                sizeof (wb));
+        start_command (ssm, 0xe0, write_payload,
+                       sizeof (write_payload), 2);
+        break;
+      }
+
+    case OPEN_PSK_RESET_BLOB_CHECK:
+      {
+        const guint8 *reply = NULL;
+        gsize reply_len = 0;
+
+        if (!check_command_replies (self, 0xe0, 2, &reply, &reply_len,
+                                    &error) ||
+            reply_len < 1 || reply[0] != 0)
+          {
+            if (!error)
+              g_set_error_literal (&error, FP_DEVICE_ERROR,
+                                   FP_DEVICE_ERROR_PROTO,
+                                   "GF3206 zero-PSK write failed");
+            goto failure;
+          }
+
+        /* Re-run the 0xe4 PMK hash query; OPEN_PMK_CHECK verifies the new
+         * hash against the selected (zero) key and continues the normal
+         * open sequence. */
+        fpi_ssm_jump_to_state (ssm, OPEN_PMK_SEND);
+        break;
+      }
+
     default:
       g_assert_not_reached ();
     }
@@ -1268,6 +1418,7 @@ open_complete (FpiSsm *ssm,
   g_clear_pointer (&self->calibration_frames, g_free);
   if (error)
     {
+      self->psk_reset_active = FALSE;
       tls_clear (self);
       release_interface (self, NULL);
     }
