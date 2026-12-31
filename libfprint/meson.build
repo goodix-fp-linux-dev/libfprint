@@ -143,7 +143,8 @@ driver_sources = {
         [ 'drivers/goodix55a2.c', 'drivers/goodix55a2-image.c',
           'drivers/goodix55a2-secrets.c', 'drivers/goodix-tls-proto.c',
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
-          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c',
+          'drivers/goodix-tls-nngate.c' ],
     'goodix55x4' :
         [ 'drivers/goodix55x4.c', 'drivers/goodix55x4-profile.c',
           'drivers/goodix-tls-proto.c',
@@ -211,6 +212,12 @@ drivers_sources = []
 drivers_cflags = []
 foreach driver: drivers
     drivers_sources += driver_sources[driver]
+    if driver == 'goodix55a2' and get_option('goodix55a2-nn-gate')
+        # Experimental scalar quality gate: off by default. When on,
+        # goodix55a2.c calls goodix_tls_nngate_* in addition to (never
+        # instead of) the scalar presence/MAD rules.
+        drivers_cflags += '-DGOODIX55A2_NN_GATE=1'
+    endif
 endforeach
 foreach helper : driver_helpers
     drivers_sources += helper_sources[helper]

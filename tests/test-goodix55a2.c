@@ -13,6 +13,7 @@
 
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix-tls-image.h"
+#include "drivers/goodix-tls-nngate.h"
 #include "drivers/goodix55x4.h"
 #include "drivers/goodix511-profile.h"
 #include "drivers/goodix-tls-config.h"
@@ -1750,6 +1751,90 @@ test_geometry_flat_field_fit_negative_gain (void)
     g_assert_cmpuint (out[i], ==, 0);
 }
 
+
+static void
+test_nngate_features_constant (void)
+{
+  /* Constant 128 stripe: mean 128, all active (>24), zero spread. */
+  guint8 stripe[GOODIX55A2_STRIPE_PIXELS];
+  GoodixTlsNNGateFeatures f;
+
+  memset (stripe, 128, sizeof stripe);
+  goodix_tls_nngate_features_presence (stripe, GOODIX55A2_STRIPE_WIDTH,
+                                       GOODIX55A2_STRIPE_HEIGHT, &f);
+  g_assert_cmpfloat (f.mean, ==, 128.0);
+  g_assert_cmpfloat (f.active_fraction, ==, 1.0);
+  g_assert_cmpfloat (f.p95_minus_p5, ==, 0.0);
+  g_assert_cmpfloat (f.stddev, ==, 0.0);
+  g_assert_cmpfloat (f.hf_energy, ==, 0.0);
+  g_assert_cmpfloat (f.mad_vs_prev, ==, 0.0);
+}
+
+static void
+test_nngate_features_ramp (void)
+{
+  /* Ramp 0..167 repeated per row: Python spike reference values. */
+  guint8 stripe[GOODIX55A2_STRIPE_PIXELS];
+  GoodixTlsNNGateFeatures f;
+
+  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
+      stripe[y * GOODIX55A2_STRIPE_WIDTH + x] = (guint8) x;
+
+  goodix_tls_nngate_features_presence (stripe, GOODIX55A2_STRIPE_WIDTH,
+                                       GOODIX55A2_STRIPE_HEIGHT, &f);
+  g_assert_cmpfloat_with_epsilon (f.mean, 83.5, 1e-9);
+  g_assert_cmpfloat_with_epsilon (f.active_fraction, 0.8511904762, 1e-9);
+  g_assert_cmpfloat (f.p95_minus_p5, ==, 151.0);
+  g_assert_cmpfloat_with_epsilon (f.stddev, 48.49656345, 1e-6);
+  g_assert_cmpfloat (f.hf_energy, ==, 1.0);
+}
+
+static void
+test_nngate_score_matches_spike (void)
+{
+  /* C score must reproduce the Python spike's logistic score for the
+   * shipped presence table (hand-built ramp/constant vectors). */
+  GoodixTlsNNGateFeatures ramp = { .mean = 83.5, .active_fraction = 0.8511904762,
+                                   .p95_minus_p5 = 151.0, .stddev = 48.49656345,
+                                   .hf_energy = 1.0, .mad_vs_prev = 0.0 };
+  GoodixTlsNNGateFeatures constant = { .mean = 128.0, .active_fraction = 1.0,
+                                       .p95_minus_p5 = 0.0, .stddev = 0.0,
+                                       .hf_energy = 0.0, .mad_vs_prev = 0.0 };
+
+  g_assert_cmpfloat_with_epsilon (
+    goodix_tls_nngate_score (&GOODIX_TLS_NNGATE_PRESENCE_MODEL, &ramp),
+    13.94695665, 1e-6);
+  g_assert_cmpfloat_with_epsilon (
+    goodix_tls_nngate_score (&GOODIX_TLS_NNGATE_PRESENCE_MODEL, &constant),
+    0.7551705722, 1e-6);
+  g_assert_true (goodix_tls_nngate_predict (
+    &GOODIX_TLS_NNGATE_PRESENCE_MODEL, &ramp));
+}
+
+static void
+test_nngate_keep_mad_dominance (void)
+{
+  /* A duplicate stripe (MAD 0) scores negative; a shifted stripe
+   * (MAD >> 22) scores positive — the keep model is MAD-dominated. */
+  guint8 a[GOODIX55A2_STRIPE_PIXELS], b[GOODIX55A2_STRIPE_PIXELS];
+  GoodixTlsNNGateFeatures f;
+
+  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
+      {
+        a[y * GOODIX55A2_STRIPE_WIDTH + x] = (guint8) ((x * 7 + y) % 256);
+        b[y * GOODIX55A2_STRIPE_WIDTH + x] = (guint8) ((x * 7 + y + 40) % 256);
+      }
+  goodix_tls_nngate_features_keep (a, a, GOODIX55A2_STRIPE_WIDTH,
+                                   GOODIX55A2_STRIPE_HEIGHT, &f);
+  g_assert_cmpfloat (f.mad_vs_prev, ==, 0.0);
+  goodix_tls_nngate_features_keep (b, a, GOODIX55A2_STRIPE_WIDTH,
+                                   GOODIX55A2_STRIPE_HEIGHT, &f);
+  g_assert_true (f.mad_vs_prev > 22.0);
+  g_assert_true (goodix_tls_nngate_predict (&GOODIX_TLS_NNGATE_KEEP_MODEL, &f));
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1840,6 +1925,14 @@ main (int argc, char *argv[])
                    test_geometry_flat_field_fit_degenerate);
   g_test_add_func ("/goodix55a2/geometry/flat-field-fit-negative-gain",
                    test_geometry_flat_field_fit_negative_gain);
+  g_test_add_func ("/goodix55a2/nngate/features-constant",
+                   test_nngate_features_constant);
+  g_test_add_func ("/goodix55a2/nngate/features-ramp",
+                   test_nngate_features_ramp);
+  g_test_add_func ("/goodix55a2/nngate/score-matches-spike",
+                   test_nngate_score_matches_spike);
+  g_test_add_func ("/goodix55a2/nngate/keep-mad-dominance",
+                   test_nngate_keep_mad_dominance);
 
   return g_test_run ();
 }

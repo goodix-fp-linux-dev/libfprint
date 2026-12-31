@@ -35,3 +35,8 @@ option('sigfm',
        description: 'Build the SIGFM (OpenCV) matching backend; drivers opt in via FpImageDeviceClass.algorithm when enabled',
        type: 'feature',
        value: 'disabled')
+
+option('goodix55a2-nn-gate',
+       description: 'Enable the experimental scalar quality gate (goodix-tls-nngate) in goodix55a2; off by default, UNVALIDATED on hardware',
+       type: 'boolean',
+       value: false)

@@ -21,6 +21,7 @@
 #include "goodix55a2-secrets.h"
 #include "goodix-tls-session.h"
 #include "goodix-tls-config.h"
+#include "goodix-tls-nngate.h"
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -1434,6 +1435,24 @@ append_swipe_frame (FpiDeviceGoodix55a2 *self)
       return;
     }
 
+#ifdef GOODIX55A2_NN_GATE
+  /* Experimental veto only: a stripe the MAD rule kept may still be
+   * dropped by the gate. It never resurrects a MAD-rejected stripe. */
+  {
+    GoodixTlsNNGateFeatures feats;
+    goodix_tls_nngate_features_keep (frame->data,
+                                     self->have_last_stripe ?
+                                       self->last_stripe : NULL,
+                                     GOODIX55A2_STRIPE_WIDTH,
+                                     GOODIX55A2_STRIPE_HEIGHT, &feats);
+    if (!goodix_tls_nngate_predict (&GOODIX_TLS_NNGATE_KEEP_MODEL, &feats))
+      {
+        g_free (frame);
+        return;
+      }
+  }
+#endif
+
   memcpy (self->last_stripe, frame->data, GOODIX55A2_STRIPE_PIXELS);
   self->have_last_stripe = TRUE;
   self->swipe_frames = g_slist_prepend (self->swipe_frames, frame);
@@ -1563,6 +1582,25 @@ scan_run_state (FpiSsm *ssm,
             gboolean present = mean >= GOODIX55A2_FINGER_ON_MEAN &&
                                active_fraction >=
                                  GOODIX55A2_FINGER_ON_FRACTION;
+#ifdef GOODIX55A2_NN_GATE
+            /* Experimental veto only: the gate can turn a scalar
+             * "present" into absent, never the reverse. The scalar
+             * thresholds above stay authoritative. */
+            if (present)
+              {
+                g_autofree guint8 *full = g_malloc (GOODIX55A2_IMAGE_PIXELS);
+                g_autofree guint8 *stripe = g_malloc (GOODIX55A2_STRIPE_PIXELS);
+                GoodixTlsNNGateFeatures feats;
+
+                goodix55a2_normalize (self->corrected, full);
+                goodix55a2_crop_stripe (full, stripe);
+                goodix_tls_nngate_features_presence (
+                  stripe, GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT,
+                  &feats);
+                present = goodix_tls_nngate_predict (
+                    &GOODIX_TLS_NNGATE_PRESENCE_MODEL, &feats);
+              }
+#endif
 
             self->finger_on_count = present ? self->finger_on_count + 1 : 0;
             if (self->finger_on_count >= GOODIX55A2_FINGER_ON_FRAMES)
