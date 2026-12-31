@@ -14,6 +14,7 @@
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix55a2-secrets.h"
 #include "drivers/goodix55a2-psk-provision.h"
+#include "goodix_proto_ref.h"
 #include "fp-device.h"
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -946,6 +947,76 @@ test_consent_token_contract (void)
    * GOODIX55A2_FPRINT_STATE_DIR build. */
 }
 
+/* Cross-implementation KAT: the consolidated core must emit byte-identical
+ * framing to the community goodixtls goodix_proto.c encoder. The reference
+ * implementation is compiled verbatim as goodix_proto_ref.c. */
+static void
+test_framing_cross_implementation (void)
+{
+  static const guint8 known_payload[2] = { 0x00, 0x00 };
+  static const guint8 known_want[10] = {
+    0xa0, 0x06, 0x00, 0xa6, 0xa8, 0x03, 0x00, 0x00, 0x00, 0xff,
+  };
+  static const guint8 cmds[] = {
+    0x00, 0x20, 0xa2, 0xa8, 0xd0, 0xe0, 0xe4, 0xb0,
+  };
+
+  /* Pin the reference encoder itself to the known a8 vector. */
+  {
+    guint8 *proto = NULL, *packed = NULL;
+    guint32 proto_len = 0, pack_len = 0;
+
+    goodix_encode_protocol (0xa8, (guint8 *) known_payload, 2,
+                            TRUE, FALSE, &proto, &proto_len);
+    goodix_encode_pack (GOODIX_FLAGS_MSG_PROTOCOL, proto, proto_len,
+                        FALSE, &packed, &pack_len);
+    g_assert_cmpuint (pack_len, ==, sizeof (known_want));
+    g_assert_cmpmem (packed, pack_len, known_want, sizeof (known_want));
+    g_free (proto);
+    g_free (packed);
+  }
+
+  /* Deterministic pseudo-random payloads across lengths 0..47 and commands. */
+  guint32 seed = 0x12345678u;
+  for (guint iter = 0; iter < 96; iter++)
+    {
+      seed = seed * 1103515245u + 12345u;
+      gsize payload_len = (seed >> 16) % 48;
+      guint8 payload[48];
+
+      for (gsize i = 0; i < payload_len; i++)
+        {
+          seed = seed * 1103515245u + 12345u;
+          payload[i] = (guint8) (seed >> 16);
+        }
+
+      guint8 cmd = cmds[iter % G_N_ELEMENTS (cmds)];
+      g_autoptr(GByteArray) ours =
+        goodix55a2_build_command (cmd, payload, payload_len);
+      guint8 *proto = NULL, *packed = NULL, *packed_logical = NULL;
+      guint32 proto_len = 0, pack_len = 0, logical_len = 0;
+
+      g_assert_nonnull (ours);
+
+      goodix_encode_protocol (cmd, payload, (guint16) payload_len,
+                              TRUE, FALSE, &proto, &proto_len);
+      goodix_encode_pack (GOODIX_FLAGS_MSG_PROTOCOL, proto, proto_len,
+                          TRUE, &packed, &pack_len);
+      g_assert_cmpuint (pack_len, ==, ours->len);
+      g_assert_cmpmem (packed, pack_len, ours->data, ours->len);
+
+      goodix_encode_pack (GOODIX_FLAGS_MSG_PROTOCOL, proto, proto_len,
+                          FALSE, &packed_logical, &logical_len);
+      g_assert_cmpuint (logical_len, ==, 4 + proto_len);
+      g_assert_cmpmem (packed_logical, logical_len,
+                       ours->data, logical_len);
+
+      g_free (proto);
+      g_free (packed);
+      g_free (packed_logical);
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -994,6 +1065,8 @@ main (int argc, char *argv[])
                    test_assemble_boundaries);
   g_test_add_func ("/goodix55a2/image/unpack-bad-length",
                    test_unpack_bad_length);
+  g_test_add_func ("/goodix55a2/protocol/framing-cross-implementation",
+                   test_framing_cross_implementation);
 
   return g_test_run ();
 }

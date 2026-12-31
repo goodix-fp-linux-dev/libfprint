@@ -198,6 +198,8 @@ foreach test_name: unit_tests
     if test_name == 'goodix55a2'
         test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
         test_extra_sources += '../libfprint/drivers/goodix55a2-secrets.c'
+        # Verbatim community goodixtls framing encoder for equivalence KATs.
+        test_extra_sources += 'goodix_proto_ref.c'
     endif
     test_exe = executable(basename,
         sources: [basename + '.c', test_config_h] + test_extra_sources,
