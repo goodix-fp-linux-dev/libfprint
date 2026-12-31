@@ -30,3 +30,8 @@ option('doc',
        description: 'Whether to build the API documentation',
        type: 'boolean',
        value: true)
+
+option('sigfm',
+       description: 'Build the SIGFM (OpenCV) matching backend; drivers opt in via FpImageDeviceClass.algorithm when enabled',
+       type: 'feature',
+       value: 'disabled')

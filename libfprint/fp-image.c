@@ -64,6 +64,9 @@ fp_image_finalize (GObject *object)
   g_clear_pointer (&self->data, g_free);
   g_clear_pointer (&self->binarized, g_free);
   g_clear_pointer (&self->minutiae, g_ptr_array_unref);
+#ifdef HAVE_SIGFM
+  g_clear_pointer (&self->sigfm_info, sigfm_free_info);
+#endif /* HAVE_SIGFM */
 
   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
 }
@@ -168,6 +171,65 @@ typedef struct
   guchar             *image;
   guchar             *binarized;
 } DetectMinutiaeData;
+
+#ifdef HAVE_SIGFM
+typedef struct
+{
+  SigfmImgInfo        *sigfm_info;
+  guchar              *image;
+  gint                 width;
+  gint                 height;
+  GAsyncReadyCallback  user_cb;
+} ExtractSigfmData;
+
+static void
+fp_image_sigfm_extract_free (ExtractSigfmData *data)
+{
+  g_clear_pointer (&data->image, g_free);
+  g_clear_pointer (&data->sigfm_info, sigfm_free_info);
+  g_free (data);
+}
+
+static void
+fp_image_sigfm_extract_cb (GObject *source_object, GAsyncResult *res, gpointer user_data)
+{
+  GTask *task = G_TASK (res);
+  FpImage *image;
+  ExtractSigfmData *data = g_task_get_task_data (task);
+
+  if (!g_task_had_error (task))
+    {
+      image = FP_IMAGE (source_object);
+      g_clear_pointer (&image->data, g_free);
+      image->data = g_steal_pointer (&data->image);
+      image->sigfm_info = g_steal_pointer (&data->sigfm_info);
+    }
+
+  if (data->user_cb)
+    data->user_cb (source_object, res, user_data);
+}
+
+static void
+fp_image_sigfm_extract_thread_func (GTask *task, gpointer source_object,
+                                    gpointer task_data, GCancellable *cancellable)
+{
+  ExtractSigfmData *data = task_data;
+  g_autoptr(GTimer) timer = g_timer_new ();
+
+  data->sigfm_info = sigfm_extract (data->image, data->width, data->height);
+  g_timer_stop (timer);
+  fp_dbg ("sigfm extract completed in %f secs", g_timer_elapsed (timer, NULL));
+  if (sigfm_keypoints_count (data->sigfm_info) < 25)
+    {
+      g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_FAILED,
+                               "Not enough keypoints found");
+      g_object_unref (task);
+      return;
+    }
+  g_task_return_boolean (task, TRUE);
+  g_object_unref (task);
+}
+#endif /* HAVE_SIGFM */
 
 static void
 fp_image_detect_minutiae_free (DetectMinutiaeData *data)
@@ -461,6 +523,34 @@ fp_image_detect_minutiae (FpImage            *self,
   g_task_set_task_data (task, data, (GDestroyNotify) fp_image_detect_minutiae_free);
   g_task_run_in_thread (task, fp_image_detect_minutiae_thread_func);
 }
+
+#ifdef HAVE_SIGFM
+SigfmImgInfo *
+fp_image_get_sigfm_info (FpImage *self)
+{
+  return self->sigfm_info;
+}
+
+void
+fp_image_extract_sigfm_info (FpImage *self, GCancellable *cancellable,
+                             GAsyncReadyCallback callback, gpointer user_data)
+{
+  GTask *task;
+  ExtractSigfmData *data = g_new0 (ExtractSigfmData, 1);
+
+  task = g_task_new (self, cancellable, fp_image_sigfm_extract_cb, user_data);
+
+  data->image = g_malloc (self->width * self->height);
+  memcpy (data->image, self->data, self->width * self->height);
+  data->width = self->width;
+  data->height = self->height;
+  data->user_cb = callback;
+
+  g_task_set_task_data (task, data,
+                        (GDestroyNotify) fp_image_sigfm_extract_free);
+  g_task_run_in_thread (task, fp_image_sigfm_extract_thread_func);
+}
+#endif /* HAVE_SIGFM */
 
 /**
  * fp_image_detect_minutiae_finish:

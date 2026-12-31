@@ -19,6 +19,7 @@
  * version 2.1 of the License, or (at your option) any later version.
  */
 
+#include <config.h>
 #define FP_COMPONENT "goodix511"
 
 #include "drivers_api.h"
@@ -1394,6 +1395,9 @@ fpi_device_goodix511_class_init (FpiDeviceGoodix511Class *klass)
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = 24;
+#ifdef HAVE_SIGFM
+  image_class->algorithm = FPI_PRINT_SIGFM;
+#endif /* HAVE_SIGFM */
   image_class->img_width = GOODIX511_WIDTH;
   image_class->img_height = GOODIX511_HEIGHT;
 

@@ -24,6 +24,7 @@
  * version 2.1 of the License, or (at your option) any later version.
  */
 
+#include <config.h>
 #define FP_COMPONENT "goodix5e0a"
 
 #include "drivers_api.h"
@@ -1673,6 +1674,9 @@ fpi_device_goodix5e0a_class_init (FpiDeviceGoodix5e0aClass *klass)
   device_class->temp_hot_seconds = -1; /* Disable thermal watchdog */
 
   image_class->bz3_threshold = 14;
+#ifdef HAVE_SIGFM
+  image_class->algorithm = FPI_PRINT_SIGFM;
+#endif /* HAVE_SIGFM */
   image_class->img_width = GOODIX5E0A_SCALED_WIDTH;
   image_class->img_height = GOODIX5E0A_SCALED_HEIGHT;
 

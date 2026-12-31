@@ -198,6 +198,11 @@ fp_image_device_constructed (GObject *obj)
   if (cls->bz3_threshold > 0)
     priv->bz3_threshold = cls->bz3_threshold;
 
+  /* Default to NBIS unless the driver selected a valid algorithm. */
+  priv->algorithm = FPI_PRINT_NBIS;
+  if (cls->algorithm > FPI_PRINT_UNDEFINED)
+    priv->algorithm = cls->algorithm;
+
   G_OBJECT_CLASS (fp_image_device_parent_class)->constructed (obj);
 }
 

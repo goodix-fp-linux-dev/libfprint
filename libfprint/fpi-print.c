@@ -21,8 +21,13 @@
 #define FP_COMPONENT "print"
 #include "fpi-log.h"
 
+#include <config.h>
 #include "fp-print-private.h"
 #include "fpi-device.h"
+#include "fpi-print.h"
+#ifdef HAVE_SIGFM
+#include "sigfm/sigfm.hpp"
+#endif /* HAVE_SIGFM */
 #include "fpi-compat.h"
 
 /**
@@ -39,18 +44,27 @@
  * @print: A #FpPrint
  * @add: Print to append to @print
  *
- * Appends the single #FPI_PRINT_NBIS print from @add to the collection of
- * prints in @print. Both print objects need to be of type #FPI_PRINT_NBIS
- * for this to work.
+ * Appends the single #FPI_PRINT_NBIS or #FPI_PRINT_SIGFM print from @add
+ * to the collection of prints in @print. Both print objects need to be of
+ * the same type for this to work.
  */
 void
 fpi_print_add_print (FpPrint *print, FpPrint *add)
 {
-  g_return_if_fail (print->type == FPI_PRINT_NBIS);
-  g_return_if_fail (add->type == FPI_PRINT_NBIS);
+  g_return_if_fail (print->type == FPI_PRINT_NBIS ||
+                    print->type == FPI_PRINT_SIGFM);
+  g_return_if_fail (add->type == print->type);
+  g_return_if_fail (add->prints->len > 0);
 
   g_assert (add->prints->len == 1);
-  g_ptr_array_add (print->prints, g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
+#ifdef HAVE_SIGFM
+  if (print->type == FPI_PRINT_SIGFM)
+    g_ptr_array_add (print->prints,
+                     (void *) sigfm_copy_info (add->prints->pdata[0]));
+  else
+#endif /* HAVE_SIGFM */
+    g_ptr_array_add (print->prints,
+                     g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
 }
 
 /**
@@ -71,10 +85,16 @@ fpi_print_set_type (FpPrint     *print,
   g_return_if_fail (print->type == FPI_PRINT_UNDEFINED);
 
   print->type = type;
-  if (print->type == FPI_PRINT_NBIS)
+  if (print->type == FPI_PRINT_NBIS || print->type == FPI_PRINT_SIGFM)
     {
       g_assert_null (print->prints);
+#ifdef HAVE_SIGFM
+      print->prints = g_ptr_array_new_with_free_func (
+        print->type == FPI_PRINT_NBIS ? g_free :
+        (void (*)(void *)) sigfm_free_info);
+#else
       print->prints = g_ptr_array_new_with_free_func (g_free);
+#endif /* HAVE_SIGFM */
     }
   g_object_notify (G_OBJECT (print), "fpi-type");
 }
@@ -160,7 +180,8 @@ fpi_print_add_from_image (FpPrint *print,
   struct fp_minutiae _minutiae;
   struct xyt_struct *xyt;
 
-  if (print->type != FPI_PRINT_NBIS || !image)
+  if ((print->type != FPI_PRINT_NBIS && print->type != FPI_PRINT_SIGFM) ||
+      !image)
     {
       g_set_error (error,
                    G_IO_ERROR,
@@ -168,6 +189,23 @@ fpi_print_add_from_image (FpPrint *print,
                    "Cannot add print data from image!");
       return FALSE;
     }
+
+#ifdef HAVE_SIGFM
+  if (print->type == FPI_PRINT_SIGFM)
+    {
+      SigfmImgInfo *info = fp_image_get_sigfm_info (image);
+      if (!info)
+        {
+          g_set_error (error,
+                       G_IO_ERROR,
+                       G_IO_ERROR_INVALID_DATA,
+                       "No SIGFM info found in image or not yet extracted!");
+          return FALSE;
+        }
+      g_ptr_array_add (print->prints, info);
+      goto done;
+    }
+#endif /* HAVE_SIGFM */
 
   minutiae = fp_image_get_minutiae (image);
   if (!minutiae || minutiae->len == 0)
@@ -187,6 +225,7 @@ fpi_print_add_from_image (FpPrint *print,
   minutiae_to_xyt (&_minutiae, image->width, image->height, xyt);
   g_ptr_array_add (print->prints, xyt);
 
+done:
   g_clear_object (&print->image);
   print->image = g_object_ref (image);
   g_object_notify (G_OBJECT (print), "image");
@@ -248,6 +287,63 @@ fpi_print_bz3_match (FpPrint *template, FpPrint *print, gint bz3_threshold, GErr
 
   return FPI_MATCH_FAIL;
 }
+
+#ifdef HAVE_SIGFM
+/**
+ * fpi_print_sigfm_match:
+ * @template: A #FpPrint containing one or more prints
+ * @print: A newly scanned #FpPrint to test
+ * @bz3_threshold: The SIGFM match threshold (score, not a BZ3 score)
+ * @error: Return location for error
+ *
+ * Match the newly scanned @print (containing exactly one print) against the
+ * prints contained in @template which will have been stored during enrollment.
+ *
+ * Both @template and @print need to be of type #FPI_PRINT_SIGFM for this to
+ * work.
+ *
+ * Returns: Whether the prints match, @error will be set if #FPI_MATCH_ERROR is returned
+ */
+FpiMatchResult
+fpi_print_sigfm_match (FpPrint *template, FpPrint *print,
+                       gint     bz3_threshold, GError **error)
+{
+  gint i;
+
+  if (template->type != FPI_PRINT_SIGFM || print->type != FPI_PRINT_SIGFM)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                          "It is only possible to match SIGFM type print data");
+      return FPI_MATCH_ERROR;
+    }
+
+  if (print->prints->len != 1)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                         "New print contains more than one print!");
+      return FPI_MATCH_ERROR;
+    }
+
+  for (i = 0; i < template->prints->len; i++)
+    {
+      SigfmImgInfo *pinfo = g_ptr_array_index (template->prints, i);
+      SigfmImgInfo *against = g_ptr_array_index (print->prints, 0);
+      gint score = sigfm_match_score (pinfo, against);
+
+      if (score < 0)
+        {
+          *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+                                             "error in sigfm_match_score");
+          return FPI_MATCH_ERROR;
+        }
+      fp_dbg ("sigfm score %d/%d", score, bz3_threshold);
+      if (score >= bz3_threshold)
+        return FPI_MATCH_SUCCESS;
+    }
+
+  return FPI_MATCH_FAIL;
+}
+#endif /* HAVE_SIGFM */
 
 /**
  * fpi_print_generate_user_id:

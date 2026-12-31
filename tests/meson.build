@@ -153,6 +153,7 @@ unit_tests = [
     'fpi-device',
     'fpi-ssm',
     'fpi-assembling',
+    'sigfm-base',
     'goodix55a2',
     'goodix5503',
     'goodix581a',

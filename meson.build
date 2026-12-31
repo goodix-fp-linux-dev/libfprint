@@ -190,6 +190,12 @@ foreach driver : drivers
     endif
 endforeach
 
+# Global SIGFM opt-in: build the OpenCV backend (and define HAVE_SIGFM for
+# the base) even when no driver currently requires it via its helper list.
+if get_option('sigfm').enabled() and 'sigfm' not in driver_helpers
+    driver_helpers += 'sigfm'
+endif
+
 
 if drivers.length() == 0 or drivers[0] == ''
     error('Cannot build libfprint without drivers, please specify a valid value for the drivers option')
@@ -250,6 +256,7 @@ foreach i : driver_helpers
         optional_deps += threads_dep
     elif i == 'sigfm'
         have_sigfm = true
+        libfprint_conf.set10('HAVE_SIGFM', true)
         opencv_pc = dependency('opencv5', required: false)
         if not opencv_pc.found()
             opencv_pc = dependency('opencv4', required: false)

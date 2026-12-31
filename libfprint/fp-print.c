@@ -24,6 +24,11 @@
 #include "fpi-compat.h"
 #include "fpi-log.h"
 
+#include <config.h>
+#ifdef HAVE_SIGFM
+#include "sigfm/sigfm.hpp"
+#endif /* HAVE_SIGFM */
+
 /**
  * SECTION: fp-print
  * @title: FpPrint
@@ -681,6 +686,34 @@ fp_print_serialize (FpPrint *print,
   g_variant_builder_close (&builder);
 
   /* Insert NBIS print data for type NBIS, otherwise the GVariant directly */
+#ifdef HAVE_SIGFM
+  if (print->type == FPI_PRINT_SIGFM)
+    {
+      GVariantBuilder nested =
+        G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("(a(ay))"));
+      GPtrArray *to_free = g_ptr_array_new_with_free_func (g_free);
+      guint i;
+
+      g_variant_builder_open (&nested, G_VARIANT_TYPE ("a(ay)"));
+      for (i = 0; i < print->prints->len; i++)
+        {
+          SigfmImgInfo *info = g_ptr_array_index (print->prints, i);
+          int slen;
+          unsigned char *serialized = sigfm_serialize_binary (info, &slen);
+
+          g_variant_builder_open (&nested, G_VARIANT_TYPE ("(ay)"));
+          g_variant_builder_add_value (
+            &nested, g_variant_new_fixed_array (G_VARIANT_TYPE_BYTE,
+                                                serialized, slen, 1));
+          g_ptr_array_add (to_free, serialized);
+          g_variant_builder_close (&nested);
+        }
+      g_variant_builder_close (&nested);
+      g_variant_builder_add (&builder, "v", g_variant_builder_end (&nested));
+      g_clear_pointer (&to_free, g_ptr_array_unref);
+    }
+  else
+#endif /* HAVE_SIGFM */
   if (print->type == FPI_PRINT_NBIS)
     {
       GVariantBuilder nested = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("(a(aiaiai))"));
@@ -870,6 +903,40 @@ fp_print_deserialize (const guchar *data,
           g_ptr_array_add (result->prints, g_steal_pointer (&xyt));
         }
     }
+#ifdef HAVE_SIGFM
+  else if (type == FPI_PRINT_SIGFM)
+    {
+      g_autoptr(GVariant) prints = g_variant_get_child_value (print_data, 0);
+      guint i;
+
+      result = g_object_new (FP_TYPE_PRINT,
+                             "driver", driver,
+                             "device-id", device_id,
+                             "device-stored", device_stored,
+                             NULL);
+      g_object_ref_sink (result);
+      fpi_print_set_type (result, FPI_PRINT_SIGFM);
+
+      for (i = 0; i < g_variant_n_children (prints); i++)
+        {
+          g_autoptr(GVariant) sigfm_data = NULL;
+          g_autoptr(GVariant) child = NULL;
+          gsize slen;
+          const unsigned char *serialized;
+          SigfmImgInfo *sigfm_info;
+
+          sigfm_data = g_variant_get_child_value (prints, i);
+          child = g_variant_get_child_value (sigfm_data, 0);
+          serialized = g_variant_get_fixed_array (child, &slen,
+                                                  sizeof (unsigned char));
+          sigfm_info = sigfm_deserialize_binary (serialized, slen);
+          if (!sigfm_info)
+            goto invalid_format;
+
+          g_ptr_array_add (result->prints, g_steal_pointer (&sigfm_info));
+        }
+    }
+#endif /* HAVE_SIGFM */
   else if (type == FPI_PRINT_RAW)
     {
       g_autoptr(GVariant) fp_data = g_variant_get_child_value (print_data, 0);

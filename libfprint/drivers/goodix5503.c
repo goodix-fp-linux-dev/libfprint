@@ -28,6 +28,7 @@
  * version 2.1 of the License, or (at your option) any later version.
  */
 
+#include <config.h>
 #define FP_COMPONENT "goodix5503"
 
 #include "drivers_api.h"
@@ -1358,6 +1359,9 @@ fpi_device_goodix5503_class_init (FpiDeviceGoodix5503Class *klass)
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   /* Touch sensor: one full frame per scan. */
+#ifdef HAVE_SIGFM
+  image_class->algorithm = FPI_PRINT_SIGFM;
+#endif /* HAVE_SIGFM */
   image_class->img_width = GOODIX5503_WIDTH;
   image_class->img_height = GOODIX5503_HEIGHT;
 

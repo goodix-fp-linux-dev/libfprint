@@ -22,6 +22,10 @@
 
 #include "fp-image.h"
 
+#ifdef HAVE_SIGFM
+#include "sigfm/sigfm.hpp"
+#endif /* HAVE_SIGFM */
+
 /**
  * FpiImageFlags:
  * @FPI_IMAGE_V_FLIPPED: the image is vertically flipped
@@ -67,6 +71,9 @@ struct _FpImage
   guint8    *binarized;
 
   GPtrArray *minutiae;
+#ifdef HAVE_SIGFM
+  SigfmImgInfo *sigfm_info;
+#endif /* HAVE_SIGFM */
   guint      ref_count;
 };
 
