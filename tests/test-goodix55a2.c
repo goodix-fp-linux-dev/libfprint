@@ -1621,6 +1621,77 @@ test_55x4_fdt_down_build (void)
   g_assert_cmpmem (built, len, expected, sizeof (expected));
 }
 
+
+static void
+test_geometry_flat_field_fit_exact (void)
+{
+  /* frame = 2*reference + 100 exactly: LSQ recovers a=2, b=100, so the
+   * residual is identically zero -> min==max -> all 8-bit values 0. */
+  guint16 reference[8] = { 100, 200, 300, 400, 500, 600, 700, 800 };
+  guint16 frame[8];
+  guint8 out[8];
+
+  for (guint i = 0; i < 8; i++)
+    frame[i] = 2 * reference[i] + 100;
+
+  goodix_tls_image_flat_field_fit (frame, reference, 8, out);
+  for (guint i = 0; i < 8; i++)
+    g_assert_cmpuint (out[i], ==, 0);
+}
+
+static void
+test_geometry_flat_field_fit_residual (void)
+{
+  /* frame = 1.5*reference + 50 + residual, residual orthogonal to the
+   * reference (deviations {-10,10,10,-10} dot ref deviations = 0), so
+   * the fit recovers a=1.5, b=50 exactly and the residual {0,20,20,0}
+   * stretches to {0,255,255,0}. */
+  guint16 reference[4] = { 100, 200, 300, 400 };
+  guint16 frame[4];
+  guint8 out[4];
+  const guint residual[4] = { 0, 20, 20, 0 };
+
+  for (guint i = 0; i < 4; i++)
+    frame[i] = (guint16) (1.5 * reference[i] + 50 + residual[i]);
+
+  goodix_tls_image_flat_field_fit (frame, reference, 4, out);
+  g_assert_cmpuint (out[0], ==, 0);
+  g_assert_cmpuint (out[1], ==, 255);
+  g_assert_cmpuint (out[2], ==, 255);
+  g_assert_cmpuint (out[3], ==, 0);
+}
+
+static void
+test_geometry_flat_field_fit_degenerate (void)
+{
+  /* Constant reference: zero variance. Residual must be frame - mean
+   * (a=0), stretched: values {100,200,300,400} -> {0,85,170,255}. */
+  guint16 reference[4] = { 500, 500, 500, 500 };
+  guint16 frame[4] = { 100, 200, 300, 400 };
+  guint8 out[4];
+
+  goodix_tls_image_flat_field_fit (frame, reference, 4, out);
+  g_assert_cmpuint (out[0], ==, 0);
+  g_assert_cmpuint (out[1], ==, 85);
+  g_assert_cmpuint (out[2], ==, 170);
+  g_assert_cmpuint (out[3], ==, 255);
+}
+
+static void
+test_geometry_flat_field_fit_negative_gain (void)
+{
+  /* frame = -reference + 5000 (saturates? no: use small values):
+   * reference {1000,2000,3000,4000}, frame {3000,2000,1000,0}
+   * -> frame = -reference + 4000 exactly -> residual 0 -> all out 0. */
+  guint16 reference[4] = { 1000, 2000, 3000, 4000 };
+  guint16 frame[4] = { 3000, 2000, 1000, 0 };
+  guint8 out[4];
+
+  goodix_tls_image_flat_field_fit (frame, reference, 4, out);
+  for (guint i = 0; i < 4; i++)
+    g_assert_cmpuint (out[i], ==, 0);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1702,6 +1773,14 @@ main (int argc, char *argv[])
   g_test_add_func ("/goodix55x4/config-and-constants",
                    test_55x4_config_and_constants);
   g_test_add_func ("/goodix55x4/fdt-down-build", test_55x4_fdt_down_build);
+  g_test_add_func ("/goodix55a2/geometry/flat-field-fit-exact",
+                   test_geometry_flat_field_fit_exact);
+  g_test_add_func ("/goodix55a2/geometry/flat-field-fit-residual",
+                   test_geometry_flat_field_fit_residual);
+  g_test_add_func ("/goodix55a2/geometry/flat-field-fit-degenerate",
+                   test_geometry_flat_field_fit_degenerate);
+  g_test_add_func ("/goodix55a2/geometry/flat-field-fit-negative-gain",
+                   test_geometry_flat_field_fit_negative_gain);
 
   return g_test_run ();
 }

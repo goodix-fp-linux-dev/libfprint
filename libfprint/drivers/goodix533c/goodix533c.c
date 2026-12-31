@@ -1383,64 +1383,6 @@ on_wait_finger_reply (FpDevice *dev, guint8 *data, guint16 length,
 }
 
 /**
- * flat_field_squash: port of flat_field() in driver_53xc.py (ordinary
- * least-squares regression of the live frame against the reference frame,
- * then subtract the fitted line) followed by a min-max stretch of the
- * (possibly negative, possibly >12-bit) residual to 8 bits -- the same
- * squash technique squash_frame_linear() above uses for a raw frame, just
- * over a double-precision residual instead of guint16 samples.
- */
-static void
-flat_field_squash (const guint16 *frame, const guint16 *reference,
-                   guint32 count, guint8 *out)
-{
-  double mean_frame = 0, mean_reference = 0;
-  double variance = 0, covariance = 0;
-  double a, b;
-  g_autofree double *residual = g_new (double, count);
-  double min = G_MAXDOUBLE, max = -G_MAXDOUBLE;
-  guint32 i;
-
-  for (i = 0; i < count; i++)
-    {
-      mean_frame += frame[i];
-      mean_reference += reference[i];
-    }
-  mean_frame /= count;
-  mean_reference /= count;
-
-  for (i = 0; i < count; i++)
-    {
-      double d = (double) reference[i] - mean_reference;
-
-      variance += d * d;
-      covariance += ((double) frame[i] - mean_frame) * d;
-    }
-  if (variance == 0)
-    variance = 1;
-
-  a = covariance / variance;
-  b = mean_frame - a * mean_reference;
-
-  for (i = 0; i < count; i++)
-    {
-      residual[i] = (double) frame[i] - (a * (double) reference[i] + b);
-      if (residual[i] < min)
-        min = residual[i];
-      if (residual[i] > max)
-        max = residual[i];
-    }
-
-  for (i = 0; i < count; i++)
-    {
-      if (max <= min)
-        out[i] = 0;
-      else
-        out[i] = (guint8) (((residual[i] - min) * 0xff) / (max - min));
-    }
-}
-
-/**
  * compute_clipped_fraction: fraction of raw12 pixels at/above ADC full
  * scale, i.e. the non-contact area of a live frame. decode_frame() uses the
  * same 12-bit packing as the sibling goodix53x5 driver's
@@ -1673,8 +1615,10 @@ live_capture_ssm_handler (FpiSsm *ssm, FpDevice *dev)
 
       g_clear_pointer (&self->captured_image, g_free);
       self->captured_image = g_new0 (guint8, GOODIX533C_IMAGE_PIXELS);
-      flat_field_squash (self->live_raw_pixels, self->reference_pixels,
-                         GOODIX533C_IMAGE_PIXELS, self->captured_image);
+      goodix_tls_image_flat_field_fit (self->live_raw_pixels,
+                                      self->reference_pixels,
+                                      GOODIX533C_IMAGE_PIXELS,
+                                      self->captured_image);
 
       fpi_ssm_next_state (ssm);
       break;

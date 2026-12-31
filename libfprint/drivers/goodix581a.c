@@ -1329,6 +1329,10 @@ process_frame (FpiDeviceGoodix581a *self)
       offset = (sum_scan - gain * sum_baseline) / n_fit;
     }
 
+  /* LSQ flat-field: subtract the fitted line (gain * baseline + offset)
+   * instead of the raw baseline, so illumination/gain drift between the
+   * Mode 1 reference and the Mode 5 capture is removed (the fit was
+   * previously computed for diagnostics only). */
   gint32 residual[GOODIX581A_FRAME_SIZE];
   for (int y = 0; y < GOODIX581A_HEIGHT; y++)
     {
@@ -1336,7 +1340,8 @@ process_frame (FpiDeviceGoodix581a *self)
         {
           int idx = y * GOODIX581A_WIDTH + x;
           const gint32 baseline = calibration ? calibration[idx] : 0;
-          residual[idx] = raw_frame[idx] - baseline;
+          residual[idx] = raw_frame[idx] -
+                          (gint32) (gain * baseline + offset);
         }
     }
 

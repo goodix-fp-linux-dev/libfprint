@@ -136,6 +136,64 @@ goodix_tls_image_flat_field (const guint16 *raw,
     }
 }
 
+void
+goodix_tls_image_flat_field_fit (const guint16 *frame,
+                                  const guint16 *reference,
+                                  gsize          count,
+                                  guint8        *out)
+{
+  double mean_frame = 0, mean_reference = 0;
+  double variance = 0, covariance = 0;
+  double a, b;
+  double min = G_MAXDOUBLE, max = -G_MAXDOUBLE;
+  g_autofree double *residual = g_new (double, count);
+
+  for (gsize i = 0; i < count; i++)
+    {
+      mean_frame += frame[i];
+      mean_reference += reference[i];
+    }
+  mean_frame /= count;
+  mean_reference /= count;
+
+  for (gsize i = 0; i < count; i++)
+    {
+      double d = (double) reference[i] - mean_reference;
+
+      variance += d * d;
+      covariance += ((double) frame[i] - mean_frame) * d;
+    }
+  /* Degenerate reference (zero variance): no slope is identifiable, so
+   * the residual is frame - mean(frame). */
+  if (variance == 0)
+    {
+      a = 0;
+      b = mean_frame;
+    }
+  else
+    {
+      a = covariance / variance;
+      b = mean_frame - a * mean_reference;
+    }
+
+  for (gsize i = 0; i < count; i++)
+    {
+      residual[i] = (double) frame[i] - (a * (double) reference[i] + b);
+      if (residual[i] < min)
+        min = residual[i];
+      if (residual[i] > max)
+        max = residual[i];
+    }
+
+  for (gsize i = 0; i < count; i++)
+    {
+      if (max <= min)
+        out[i] = 0;
+      else
+        out[i] = (guint8) (((residual[i] - min) * 0xff) / (max - min));
+    }
+}
+
 static gdouble
 percentile_from_histogram (const guint *histogram,
                            guint        count,

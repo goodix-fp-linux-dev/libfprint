@@ -116,3 +116,13 @@ gboolean goodix_tls_image_calibration_stable (const guint16 *frames, guint frame
 void    goodix_tls_image_flat_field (const guint16 *raw, const guint16 *baseline,
                                      const guint16 *gain_q13, guint16 *corrected,
                                      gsize pixel_count, guint q13_one);
+
+/* Least-squares flat-field fit + min-max stretch: fit
+ * frame ~= a * reference + b over all pixels, subtract the fitted line,
+ * then stretch the residual linearly to 8 bits. Used by the 533c and
+ * 581a pipelines (both independently converged on this); a degenerate
+ * reference (zero variance) yields a=0, b=mean(frame). */
+void    goodix_tls_image_flat_field_fit (const guint16 *frame,
+                                         const guint16 *reference,
+                                         gsize          count,
+                                         guint8        *out);
