@@ -1,0 +1,9 @@
+# Real swipe recordings contain a recoverable fingerprint image: the sensor
+# uses the public all-zero PSK, so the TLS image records are decryptable by
+# anyone. Never commit the full-session capture or its rendered PNG. The
+# umockdev `device` descriptor contains only generic USB/sysfs metadata and is
+# safe to commit. A future finger-absent/pre-TLS `custom.pcapng` is intended to
+# be committable and is therefore NOT ignored here.
+/capture.pcapng
+/capture.png
+/capture-unfiltered.pcapng
