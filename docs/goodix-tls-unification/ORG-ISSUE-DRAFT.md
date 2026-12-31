@@ -8,38 +8,40 @@ from this file.
 **Target:** `goodix-fp-linux-dev/libfprint` → Issues (or a Draft PR)
 **Suggested title:**
 `RFC: test-first consolidation of Goodix non-MoC (host-TLS/PSK) drivers into a shared core + device profiles`
-**Status date:** 2026-12-31 — branch `goodix-tls-unification` @ `a6a8fe1`.
+**Status date:** 2026-12-31 — branch `goodix-tls-unification` @ `15a13a9`.
 
 ---
 
 ## Body
 
-### Status: three cores extracted, bytes preserved
+### Status: five cores extracted, bytes preserved
 
-The consolidation is no longer just a proposal. Three shared cores have been
+The consolidation is no longer just a proposal. Five shared cores have been
 extracted from the `goodix55a2` driver on `goodix-tls-unification`, each as a
-separate, test-pinned commit, and the full unit suite (24 cases) plus the
+separate, test-pinned commit, and the full unit suite (28 cases) plus the
 umockdev test pass on both libfprint 1.94.5 and 1.94.100:
 
 | Core | Commit | What moved out of `goodix55a2` |
 |---|---|---|
 | `goodix-tls-proto` (framing) | `b65f572` | 0xA0 pack/proto, checksums, ACK bits, chunking — `goodix-tls-proto.[ch]` |
 | `goodix-tls-psk` (PSK policy) | `13784fe` | Per-family PMK constants, TLV `0xbb02000x`, key/consent policy, KDFs — `goodix-tls-psk.[ch]` |
-| `goodix-tls-image` (image algorithms) | `a6a8fe1` | 12-bit unpack/transpose, crop, contrast/MAD, edge-to-edge assembly — `goodix-tls-image.[ch]` |
+| `goodix-tls-image` (image algorithms) | `a6a8fe1` | Pixel/statistics math: calibration, flat-field, normalize, finger metrics, contrast/MAD — `goodix-tls-image.[ch]` |
+| `goodix-tls-session` (TLS pump) | `c9fe3ad` | OpenSSL PSK server session over memory BIOs — `goodix-tls-session.[ch]` |
+| `goodix-tls-config` (config/OTP) | `38677c7` | 256-byte config entry lookup, 0xa5a5 checksum, OTP tcode/FDT patch — `goodix-tls-config.[ch]` |
 
 Threshold 26 / MAD 22 / Q13 math unchanged. The extractions keep bytes
-identical; the 24-case suite (`tests/test-goodix55a2.c`, `--tap`) and the
+identical; the 28-case suite (`tests/test-goodix55a2.c`, `--tap`) and the
 `meson test --suite drivers goodix55a2` run are green on both bases.
 
 ### Still to do
 
-- **TLS core** (`goodix_tls_session`): the OpenSSL PSK pump is still in the
-  55a2 driver; extracting it enables the in-process loopback test.
-- **Config/OTP core** (`goodix_tls_calib`): OTP parse/CRC, median baseline,
-  stability — still 55a2-local.
-- **Geometry core + second profile:** the per-PID profile descriptor
-  (geometry, packed size, config/FDT, LED, quirks, threshold, PSK family)
-  does not exist yet; the first second profile (55x4 or 511) will exercise it.
+- **Geometry core (stage 1):** the geometry descriptor in `goodix-tls-image`
+  (packed row bytes, transpose orientation, crop, stripe stack) with the
+  55a2 unpack/crop delegating to it. A 600-line spec for this + the 55x4
+  profile exists in-tree (`55x4-geometry-core-spec.md`).
+- **Second profile:** the first non-55a2 profile (55x4 or 511) exercising the
+  descriptor. The `27c6:55a2` ID collision is resolved in the spec: the 55x4
+  profile claims only `55b4`/`55a4`; `55a2` stays with `goodix55a2`.
 
 ### Summary
 
@@ -72,8 +74,8 @@ I'd like to propose consolidating them **test-first** into one shared `goodix-tl
 On my fork branch `goodix-tls-unification` (based on PR #51) I have:
 
 - a design doc + full research reports (PR/issue inventory, device/dump matrix, `goodixtls` revival analysis, umockdev runbook) under `docs/goodix-tls-unification/`;
-- the `goodix55a2` unit suite expanded **12 → 24 cases**, all passing on libfprint 1.94.5 and 1.94.100, including a **cross-implementation equivalence test** that compiles the community `goodix_proto.c` encoder verbatim and asserts byte-identical packets to the PR #51 encoder over 96 randomized payloads + known vectors;
-- the proto, PSK, and image cores extracted as shared `goodix-tls-*.c` modules (see status table above), with the suite still green on both bases.
+- the `goodix55a2` unit suite expanded **12 → 28 cases**, all passing on libfprint 1.94.5 and 1.94.100, including a **cross-implementation equivalence test** that compiles the community `goodix_proto.c` encoder verbatim and asserts byte-identical packets to the PR #51 encoder over 96 randomized payloads + known vectors;
+- all five cores extracted as shared `goodix-tls-*.c` modules (see status table above), with the suite still green on both bases, plus an in-process TLS loopback test.
 
 Branch: https://github.com/SugeethJSA/libfprint/tree/goodix-tls-unification
 
@@ -82,7 +84,7 @@ Branch: https://github.com/SugeethJSA/libfprint/tree/goodix-tls-unification
 1. Preferred end state: one `goodix-tls` driver with profiles, or a shared helper library + per-family drivers?
 2. Who should own the overlapping `27c6:55a2` ID between PR #51 and the `goodixtls55x4`/PR #50 lineage?
 3. Can synthetic/empty-frame fixtures and pre-TLS pcaps live in-tree given the zero-PSK/decryptability caveat?
-4. ~~Is a test-only deterministic-TLS/RNG hook acceptable, or should TLS stay covered by in-process loopback tests?~~ **Answered by the in-process loopback approach:** we no longer need a deterministic-TLS/RNG hook in the driver. TLS will be covered by an in-process loopback test (memory-BIO + local PSK server, as in the 55b4 `test-goodixtls.c` harness) once the TLS pump is extracted into `goodix-tls-session`. Full-session umockdev replay stays out of scope because the host generates a fresh ServerHello random; pre-TLS replay remains the umockdev pattern.
+4. ~~Is a test-only deterministic-TLS/RNG hook acceptable, or should TLS stay covered by in-process loopback tests?~~ **Answered by the in-process loopback approach:** no deterministic-TLS/RNG hook is needed. TLS is covered by an in-process loopback test (memory-BIO + local PSK server) now that the TLS pump is extracted into `goodix-tls-session`. Full-session umockdev replay stays out of scope because the host generates a fresh ServerHello random; pre-TLS replay remains the umockdev pattern.
 5. Who can contribute a **pre-TLS umockdev capture** (or raw usbmon + `device` record) for 5110/5117, 533c/53x5, 5503, 55a4/55b4, 581a? A short runbook is in the branch research doc.
 
 Happy to turn this into a draft PR of the core extraction once the direction is agreed, and to keep PR #51 as the small, reviewable 55a2 delivery in the meantime.
