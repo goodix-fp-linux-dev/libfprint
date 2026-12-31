@@ -1140,6 +1140,7 @@ test_tls_session_loopback (void)
   goodix_tls_session_free (server);
   SSL_free (client);
   SSL_CTX_free (client_ctx);
+}
 
 static GByteArray *
 make_synthetic_config (void)
