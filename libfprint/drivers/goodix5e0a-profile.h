@@ -54,6 +54,18 @@
 #define GOODIX5E0A_ENROLL_MIN_MINUTIAE 12
 #define GOODIX5E0A_FRAMES_PER_TOUCH 3
 
+/* Driver-level opt-in for best-of-N burst selection (verify/identify
+ * keep the best of GOODIX5E0A_FRAMES_PER_TOUCH frames by minutiae
+ * count, via goodix_tls_bestofn). Default 1: this driver has always
+ * burst-captured. Set to 0 (e.g. -Dcpp_args=-DGOODIX5E0A_BEST_OF_N=0)
+ * to use the old single-frame path instead: process one frame and
+ * deliver it immediately, no burst. Enroll is unaffected either
+ * way (it always delivers every frame subject to its minutiae floor).
+ * Driver-level, not global: other Goodix drivers are unaffected. */
+#ifndef GOODIX5E0A_BEST_OF_N
+#define GOODIX5E0A_BEST_OF_N 1
+#endif
+
 /* AFE gain/exposure register (PR #42, unused by this port: kept for
  * parity/documentation only). */
 #define GOODIX5E0A_REG_GAIN_EXPOSURE 0x022c

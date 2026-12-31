@@ -122,6 +122,8 @@ test_geometry_descriptor (void)
   g_assert_cmpuint (GOODIX5E0A_SCALED_HEIGHT, ==, 160);
   g_assert_cmpuint (GOODIX5E0A_FRAMES_PER_TOUCH, ==, 3);
   g_assert_cmpuint (GOODIX5E0A_ENROLL_MIN_MINUTIAE, ==, 12);
+  /* Best-of-N is this driver's historical behaviour: default on. */
+  g_assert_cmpuint (GOODIX5E0A_BEST_OF_N, ==, 1);
 }
 
 static void

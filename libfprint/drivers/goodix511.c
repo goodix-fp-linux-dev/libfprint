@@ -25,6 +25,7 @@
 #include "drivers_api.h"
 #include "goodix511.h"
 #include "goodix511-profile.h"
+#include "goodix-tls-bestofn.h"
 #include "goodix-tls-image.h"
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
@@ -86,6 +87,12 @@ struct _FpiDeviceGoodix511
   guint otp_len;
 
   guint16 last_frame[GOODIX511_FRAME_SIZE];
+
+  /* Best-of-N burst state (GOODIX511_BEST_OF_N only). */
+  GoodixTlsBestOfN bestofn;
+  guint8 *prev_processed; /* 8-bit data of the previous processed frame */
+  gsize prev_processed_len;
+  FpImage *burst_ref_img; /* 8-bit calibration reference, first-frame score */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix511, fpi_device_goodix511, FPI,
@@ -100,6 +107,8 @@ static const guint8 capture_payload[] = { 0x01, 0x00 };
 static const guint8 nav0_payload[] = { 0x01, 0x00 };
 static const guint8 query_mcu_payload[] = { 0x55, 0x00 };
 static const guint8 nop_payload[] = { 0x00, 0x00, 0x00, 0x00 };
+
+static void goodix511_reset_burst (FpiDeviceGoodix511 *self);
 
 static void exchange_free (Goodix511Exchange *exchange)
 {
@@ -974,6 +983,7 @@ dev_close (FpImageDevice *device)
   g_clear_object (&self->io_cancellable);
   g_byte_array_set_size (self->rx_buffer, 0);
   g_clear_pointer (&self->last_replies, g_ptr_array_unref);
+  goodix511_reset_burst (self);
   release_interface (self, NULL);
   fpi_image_device_close_complete (device, NULL);
 }
@@ -1000,6 +1010,7 @@ dev_deactivate (FpImageDevice *device)
   self->deactivating = TRUE;
   if (!self->scan_ssm)
     {
+      goodix511_reset_burst (self);
       fpi_image_device_deactivate_complete (device, NULL);
       return;
     }
@@ -1203,6 +1214,57 @@ process_frame (FpiDeviceGoodix511 *self)
   }
 }
 
+#if GOODIX511_BEST_OF_N
+/* 8-bit calibration reference for the first best-of-N frame's MAD
+ * score: the calibration frame squashed on its own (no subtraction),
+ * cropped like a processed frame. */
+static FpImage *
+build_calibration_ref (FpiDeviceGoodix511 *self)
+{
+  guint8 *squashed = g_new (guint8, GOODIX511_FRAME_SIZE);
+  FpImage *img;
+
+  squash_frame_linear (self->calibration_img, squashed,
+                      GOODIX511_FRAME_SIZE);
+  img = crop_frame (squashed);
+  g_free (squashed);
+  img->ppmm = GOODIX511_PPMM;
+  img->flags |= FPI_IMAGE_COLORS_INVERTED;
+  return img;
+}
+#endif
+
+/* Score callback for the best-of-N selector: MAD between this
+ * processed 8-bit image and the previous processed frame, or, for
+ * the first frame of the burst, against the calibration reference.
+ * Higher MAD = more signal than the reference. */
+static guint
+goodix511_score_mad (FpImage *img, gpointer user_data)
+{
+  FpiDeviceGoodix511 *self = user_data;
+  gsize n = (gsize) img->width * img->height;
+
+  if (self->prev_processed != NULL && self->prev_processed_len == n)
+    return goodix_tls_image_mean_abs_diff (img->data,
+                                            self->prev_processed, n);
+  if (self->burst_ref_img != NULL &&
+      self->burst_ref_img->width == img->width &&
+      self->burst_ref_img->height == img->height)
+    return goodix_tls_image_mean_abs_diff (img->data,
+                                            self->burst_ref_img->data, n);
+  return 0;
+}
+
+static void
+goodix511_reset_burst (FpiDeviceGoodix511 *self)
+{
+  goodix_tls_bestofn_reset (&self->bestofn);
+  g_free (self->prev_processed);
+  self->prev_processed = NULL;
+  self->prev_processed_len = 0;
+  g_clear_object (&self->burst_ref_img);
+}
+
 enum scan_states
 {
   SCAN_QUERY_MCU,
@@ -1217,6 +1279,46 @@ enum scan_states
   SCAN_DONE,
   SCAN_NUM_STATES,
 };
+
+/* Process one captured frame into the best-of-N burst. Returns TRUE
+ * when another capture is needed, FALSE when the burst is done. */
+static gboolean
+goodix511_deliver_burst_frame (FpiDeviceGoodix511 *self, FpiSsm *ssm)
+{
+  FpImage *img = process_frame (self);
+  guint8 *next_prev = NULL;
+  gsize next_len = 0;
+
+  /* Snapshot before offering: the helper may unref @img. */
+  if (img != NULL)
+    {
+      next_len = (gsize) img->width * img->height;
+      next_prev = g_memdup2 (img->data, next_len);
+    }
+  goodix_tls_bestofn_offer (&self->bestofn, img);
+  g_free (self->prev_processed);
+  self->prev_processed = next_prev;
+  self->prev_processed_len = next_len;
+
+  if (goodix_tls_bestofn_need_more (&self->bestofn))
+    {
+      fpi_ssm_jump_to_state (ssm, SCAN_GET_IMG);
+      return TRUE;
+    }
+  img = goodix_tls_bestofn_claim (&self->bestofn);
+  if (img == NULL)
+    {
+      g_autoptr(GError) error = NULL;
+      g_set_error_literal (&error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                           "511: best-of-N burst produced no image");
+      fpi_ssm_mark_failed (ssm, g_steal_pointer (&error));
+      return FALSE;
+    }
+  fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+  fpi_ssm_mark_completed (ssm);
+  return FALSE;
+}
 
 static void
 scan_run_state (FpiSsm *ssm, FpDevice *device)
@@ -1269,6 +1371,11 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       memcpy (self->calibration_img, self->last_frame,
               sizeof (self->calibration_img));
       self->calibration_valid = TRUE;
+#if GOODIX511_BEST_OF_N
+      /* First-frame MAD reference; rebuilt per scan. */
+      g_clear_object (&self->burst_ref_img);
+      self->burst_ref_img = build_calibration_ref (self);
+#endif
       break;
 
     case SCAN_FDT_DOWN:
@@ -1284,12 +1391,17 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       break;
 
     case SCAN_DONE:
-      {
-        FpImage *img = process_frame (self);
-        fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
-        fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
-        fpi_ssm_mark_completed (ssm);
-      }
+      if (GOODIX511_BEST_OF_N)
+        {
+          goodix511_deliver_burst_frame (self, ssm);
+        }
+      else
+        {
+          FpImage *img = process_frame (self);
+          fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+          fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+          fpi_ssm_mark_completed (ssm);
+        }
       break;
 
     default:
@@ -1319,6 +1431,12 @@ start_scan (FpiDeviceGoodix511 *self)
 {
   if (self->scan_ssm || self->deactivating)
     return;
+#if GOODIX511_BEST_OF_N
+  goodix511_reset_burst (self);
+  goodix_tls_bestofn_init (&self->bestofn,
+                            GOODIX511_FRAMES_PER_TOUCH,
+                            goodix511_score_mad, self);
+#endif
   self->scan_ssm = fpi_ssm_new (FP_DEVICE (self), scan_run_state,
                                 SCAN_NUM_STATES);
   fpi_ssm_start (self->scan_ssm, scan_complete);
@@ -1360,6 +1478,9 @@ fpi_device_goodix511_init (FpiDeviceGoodix511 *self)
   g_byte_array_append (self->config, goodix511_config,
                        sizeof (goodix511_config));
   self->state = FPI_IMAGE_DEVICE_STATE_INACTIVE;
+  goodix_tls_bestofn_init (&self->bestofn,
+                           GOODIX511_FRAMES_PER_TOUCH,
+                           goodix511_score_mad, self);
 }
 
 static void
@@ -1374,6 +1495,7 @@ fpi_device_goodix511_finalize (GObject *object)
   g_clear_pointer (&self->config, g_byte_array_unref);
   g_clear_pointer (&self->otp, g_free);
   self->otp_len = 0;
+  goodix511_reset_burst (self);
 
   G_OBJECT_CLASS (fpi_device_goodix511_parent_class)->finalize (object);
 }

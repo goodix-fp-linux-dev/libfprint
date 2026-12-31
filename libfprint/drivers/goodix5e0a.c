@@ -30,6 +30,7 @@
 #include "drivers_api.h"
 #include "goodix5e0a.h"
 #include "goodix5e0a-profile.h"
+#include "goodix-tls-bestofn.h"
 #include "goodix-tls-image.h"
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
@@ -88,10 +89,8 @@ struct _FpiDeviceGoodix5e0a
   guint16 last_frame[GOODIX5E0A_FRAME_SIZE];
 
   gboolean session_started;
-  guint frame_count;
-  FpImage *best_img;
-  guint best_minutiae;
-  guint best_frame_no;
+  /* Best-of-N burst selector (verify/identify only). */
+  GoodixTlsBestOfN bestofn;
   gboolean retry_guard;
   gint64 retry_guard_mono;
 };
@@ -102,6 +101,7 @@ G_DEFINE_TYPE (FpiDeviceGoodix5e0a, fpi_device_goodix5e0a,
                FP_TYPE_IMAGE_DEVICE)
 
 static void reset_touch_frames (FpiDeviceGoodix5e0a *self);
+static guint goodix5e0a_score_minutiae (FpImage *img, gpointer user_data);
 static void deliver_frame (FpiDeviceGoodix5e0a *self, FpiSsm *ssm);
 static gboolean goodix5e0a_unpack_wire_frame (const guint8 *wire, gsize wire_len,
                                               guint16 *frame, GError **error);
@@ -1296,30 +1296,20 @@ goodix5e0a_count_minutiae (FpImage *img)
   return count;
 }
 
+/* Score callback for the best-of-N selector: minutiae count. */
+static guint
+goodix5e0a_score_minutiae (FpImage *img, gpointer user_data)
+{
+  (void) user_data;
+  return goodix5e0a_count_minutiae (img);
+}
+
 static void
 reset_touch_frames (FpiDeviceGoodix5e0a *self)
 {
-  if (self->best_img != NULL)
-    {
-      g_object_unref (self->best_img);
-      self->best_img = NULL;
-    }
-  self->best_minutiae = 0;
-  self->best_frame_no = 0;
-  self->frame_count = 0;
+  goodix_tls_bestofn_reset (&self->bestofn);
   self->retry_guard = FALSE;
   self->retry_guard_mono = 0;
-}
-
-static FpImage *
-claim_best_frame (FpiDeviceGoodix5e0a *self)
-{
-  FpImage *img = self->best_img;
-  self->best_img = NULL;
-  self->best_minutiae = 0;
-  self->best_frame_no = 0;
-  self->frame_count = 0;
-  return img;
 }
 
 /* Keep the best frame of a 3-frame burst (verify/identify). Returns
@@ -1329,30 +1319,11 @@ static gboolean
 keep_best_frame (FpiDeviceGoodix5e0a *self, FpImage *img,
                  guint active, guint range)
 {
-  guint minutiae = img ? goodix5e0a_count_minutiae (img) : 0;
-
-  self->frame_count++;
+  goodix_tls_bestofn_offer (&self->bestofn, img);
   fp_dbg ("frame %u/%u: active=%u range=%u minutiae=%u",
-          self->frame_count, (guint) GOODIX5E0A_FRAMES_PER_TOUCH,
-          active, range, minutiae);
-
-  if (img != NULL)
-    {
-      if (self->best_img == NULL || minutiae > self->best_minutiae)
-        {
-          if (self->best_img != NULL)
-            g_object_unref (self->best_img);
-          self->best_img = img;
-          self->best_minutiae = minutiae;
-          self->best_frame_no = self->frame_count;
-        }
-      else
-        {
-          g_object_unref (img);
-        }
-    }
-
-  return self->frame_count < GOODIX5E0A_FRAMES_PER_TOUCH;
+          self->bestofn.offered, (guint) GOODIX5E0A_FRAMES_PER_TOUCH,
+          active, range, goodix_tls_bestofn_last_score (&self->bestofn));
+  return goodix_tls_bestofn_need_more (&self->bestofn);
 }
 
 /* Deliver one captured frame. Enroll uses every frame directly (with
@@ -1410,14 +1381,14 @@ deliver_frame (FpiDeviceGoodix5e0a *self, FpiSsm *ssm)
           return;
         }
     }
-  else
+  else if (GOODIX5E0A_BEST_OF_N)
     {
       if (keep_best_frame (self, img, active, frame_range))
         {
           fpi_ssm_jump_to_state (ssm, SCAN_GET_IMAGE);
           return;
         }
-      img = claim_best_frame (self);
+      img = goodix_tls_bestofn_claim (&self->bestofn);
       if (img == NULL)
         {
           fpi_image_device_retry_scan (FP_IMAGE_DEVICE (dev),
@@ -1639,6 +1610,9 @@ fpi_device_goodix5e0a_init (FpiDeviceGoodix5e0a *self)
   g_byte_array_append (self->config, goodix5e0a_config,
                        sizeof (goodix5e0a_config));
   self->state = FPI_IMAGE_DEVICE_STATE_INACTIVE;
+  goodix_tls_bestofn_init (&self->bestofn,
+                           GOODIX5E0A_FRAMES_PER_TOUCH,
+                           goodix5e0a_score_minutiae, self);
 }
 
 static void

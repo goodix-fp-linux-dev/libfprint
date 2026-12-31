@@ -163,6 +163,7 @@ unit_tests = [
 
 if 'goodix5e0a' in drivers
     unit_tests += 'goodix5e0a'
+    unit_tests += 'goodix-bestofn'
 endif
 
 if 'virtual_image' in drivers
@@ -176,6 +177,9 @@ if 'goodix511' in drivers
     unit_tests += [
         'goodix511',
     ]
+    if 'goodix5e0a' not in drivers
+        unit_tests += 'goodix-bestofn'
+    endif
 endif
 
 unit_tests_deps = { 'fpi-assembling' : [cairo_dep] }
@@ -257,6 +261,10 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-bestofn.c'
+    endif
+    if test_name == 'goodix-bestofn'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-bestofn.c'
     endif
     if test_name == 'goodix581a'
         test_extra_sources += '../libfprint/drivers/goodix581a-profile.c'

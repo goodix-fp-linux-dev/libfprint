@@ -151,6 +151,7 @@ driver_sources = {
           'drivers/goodix-tls-session.c' ],
     'goodix511' :
         [ 'drivers/goodix511.c', 'drivers/goodix511-profile.c',
+          'drivers/goodix-tls-bestofn.c',
           'drivers/goodix-tls-proto.c',
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
           'drivers/goodix-tls-session.c' ],
@@ -171,6 +172,7 @@ driver_sources = {
           'drivers/goodix-tls-config.c' ],
     'goodix5e0a' :
         [ 'drivers/goodix5e0a.c', 'drivers/goodix5e0a-profile.c',
+          'drivers/goodix-tls-bestofn.c',
           'drivers/goodix-tls-proto.c',
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
           'drivers/goodix-tls-session.c' ],

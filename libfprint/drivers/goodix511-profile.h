@@ -62,6 +62,20 @@
 #define GOODIX511_LSQ_FLAT_FIELD 0
 #endif
 
+/* Opt-in best-of-N burst selection (goodix511.c). When 1, verify /
+ * enroll capture up to GOODIX511_FRAMES_PER_TOUCH frames, score each
+ * processed 8-bit image by MAD (goodix_tls_image_mean_abs_diff)
+ * against the previous frame (or the calibration frame for the
+ * first), keep the best via goodix_tls_bestofn, then deliver.
+ * When 0 (the default) the single-frame process+deliver path is
+ * unchanged. Driver-level, not global. Override at compile time
+ * with -DGOODIX511_BEST_OF_N=1 for hardware trials only; unvalidated
+ * on hardware. */
+#ifndef GOODIX511_BEST_OF_N
+#define GOODIX511_BEST_OF_N 0
+#endif
+#define GOODIX511_FRAMES_PER_TOUCH 3
+
 extern const GoodixTlsImageGeometry GOODIX511_GEOMETRY;
 extern const guint8 goodix511_psk_0[GOODIX511_PSK_LEN];
 extern const guint8 goodix511_config[GOODIX511_CONFIG_LEN];

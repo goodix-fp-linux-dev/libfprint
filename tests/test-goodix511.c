@@ -193,6 +193,16 @@ test_lsq_flat_field_default_off (void)
 }
 
 static void
+test_bestofn_default_off (void)
+{
+  /* Pin the opt-in default: the 511 driver keeps its single-frame
+   * process+deliver path unless GOODIX511_BEST_OF_N is flipped for
+   * a hardware trial. */
+  g_assert_cmpuint (GOODIX511_BEST_OF_N, ==, 0);
+  g_assert_cmpuint (GOODIX511_FRAMES_PER_TOUCH, ==, 3);
+}
+
+static void
 test_psk_tlv_layout (void)
 {
   /* 0xe4 reply payload layout (survey goodix_receive_preset_psk_read):
@@ -243,6 +253,8 @@ main (int argc, char *argv[])
   g_test_add_func ("/goodix511/psk-tlv-layout", test_psk_tlv_layout);
   g_test_add_func ("/goodix511/lsq-flat-field-default-off",
                   test_lsq_flat_field_default_off);
+  g_test_add_func ("/goodix511/bestofn-default-off",
+                  test_bestofn_default_off);
 
   return g_test_run ();
 }
