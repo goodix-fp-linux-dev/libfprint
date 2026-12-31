@@ -53,3 +53,14 @@ will refuse to open (hash mismatch) — just run the recovery tool again.
 Note: the reference implementation of this recovery flow is the
 `goodix55b4` driver in weirddev-milan; on the 55a2 it follows the same
 preset-PSK TLVs (`0xbb020007` hash, `0xbb010002` sealed blob).
+
+## Checking and optionally resetting from `check_psk.py`
+
+`check_psk.py` is read-only by default. It also exposes the Windows-Hello-breaking reset behind an explicit consent gate:
+
+    sudo systemctl stop fprintd
+    sudo ./check_psk.py --zero --reset-zero-psk
+    # read the warning, then type exactly: BREAK WINDOWS HELLO
+    sudo systemctl start fprintd
+
+In a script, pass `--i-understand-windows-hello-will-stop-working` together with `--reset-zero-psk` to skip the interactive phrase. Without a TTY and without that flag, the tool refuses to write. Prefer `recover_windows_psk.py` if you need to keep Windows Hello pairing.
