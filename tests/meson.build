@@ -203,6 +203,8 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+
         # Verbatim community goodixtls framing encoder for equivalence KATs.
         test_extra_sources += 'goodix_proto_ref.c'
     endif

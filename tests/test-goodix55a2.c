@@ -12,6 +12,7 @@
 #include <glib.h>
 
 #include "drivers/goodix55a2.h"
+#include "drivers/goodix-tls-config.h"
 #include "drivers/goodix55a2-secrets.h"
 #include "drivers/goodix-tls-session.h"
 #include "drivers/goodix55a2-psk-provision.h"
@@ -1139,6 +1140,93 @@ test_tls_session_loopback (void)
   goodix_tls_session_free (server);
   SSL_free (client);
   SSL_CTX_free (client_ctx);
+
+static GByteArray *
+make_synthetic_config (void)
+{
+  GByteArray *config = g_byte_array_new ();
+  guint8 header[17] = {
+    0x30,
+    17, 8, 25, 8, 33, 8, 41, 8, 49, 8, 57, 0, 57, 0, 57, 0,
+  };
+
+  g_byte_array_append (config, header, sizeof (header));
+  g_byte_array_set_size (config, 57);
+  /* Section 2 (base 33): 0x82 entry at 33, value bytes at 35. */
+  config->data[33] = 0x82;
+  config->data[34] = 0x00;
+  config->data[35] = 0x80;
+  config->data[36] = 0x15;
+  /* Section 4 (base 49): 0x5c entry at 49, value bytes at 51. */
+  config->data[49] = 0x5c;
+  config->data[50] = 0x00;
+  config->data[51] = 0x00;
+  config->data[52] = 0x01;
+  return config;
+}
+
+static void
+test_config_checksum_fixpoint (void)
+{
+  g_autoptr(GByteArray) config = g_byte_array_new ();
+  guint8 small[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x00, 0x00 };
+
+  g_byte_array_append (config, small, sizeof (small));
+  goodix_tls_config_fix_checksum (config);
+  g_assert_cmpuint (config->data[6], ==, 0x52);
+  g_assert_cmpuint (config->data[7], ==, 0x4e);
+  goodix_tls_config_fix_checksum (config);
+  g_assert_cmpuint (config->data[6], ==, 0x52);
+  g_assert_cmpuint (config->data[7], ==, 0x4e);
+}
+
+static void
+test_config_otp_patch (void)
+{
+  g_autoptr(GByteArray) config = make_synthetic_config ();
+  guint8 otp[0x18] = { 0 };
+  GError *error = NULL;
+
+  otp[0x16] = 0x45;
+  otp[0x17] = 0xff - 0x45;
+  g_assert_true (goodix_tls_config_apply_otp (config, otp, sizeof (otp),
+                                              &error));
+  g_assert_null (error);
+  /* v=0x45: tcode = ((0x4)+1)<<4 = 0x50, diff = 0x2e. */
+  g_assert_cmpint (goodix_tls_config_find_entry (config, 4, 0x5c), ==, 51);
+  g_assert_cmpuint (config->data[51], ==, 0x50);
+  g_assert_cmpuint (config->data[52], ==, 0x00);
+  g_assert_cmpint (goodix_tls_config_find_entry (config, 2, 0x82), ==, 35);
+  g_assert_cmpuint (config->data[36], ==, 0x2e);
+  g_assert_cmpuint (config->data[35], ==, 0x80);
+}
+
+static void
+test_config_otp_invalid (void)
+{
+  g_autoptr(GByteArray) config = make_synthetic_config ();
+  guint8 *snapshot = g_memdup (config->data, config->len);
+  guint8 otp[0x18] = { 0 };
+  GError *error = NULL;
+
+  otp[0x16] = 0x45;
+  otp[0x17] = 0xbb; /* 0x45 + 0xbb != 0xff */
+  g_assert_false (goodix_tls_config_apply_otp (config, otp, sizeof (otp),
+                                               &error));
+  g_assert_null (error);
+  g_assert_cmpmem (config->data, config->len, snapshot, config->len);
+  g_free (snapshot);
+
+  /* A config without the tcode entry must error, not patch. */
+  g_autoptr(GByteArray) bare = g_byte_array_new ();
+  g_byte_array_set_size (bare, 17);
+  otp[0x17] = 0xff - 0x45;
+  g_assert_false (goodix_tls_config_apply_otp (bare, otp, sizeof (otp),
+                                               &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_str_has_prefix (error->message,
+                                   "config has no tcode entry"));
+  g_clear_error (&error);
 }
 
 int
@@ -1193,6 +1281,10 @@ main (int argc, char *argv[])
                    test_framing_cross_implementation);
   g_test_add_func ("/goodix55a2/tls/session-loopback",
                    test_tls_session_loopback);
+  g_test_add_func ("/goodix55a2/config/checksum-fixpoint",
+                   test_config_checksum_fixpoint);
+  g_test_add_func ("/goodix55a2/config/otp-patch", test_config_otp_patch);
+  g_test_add_func ("/goodix55a2/config/otp-invalid", test_config_otp_invalid);
 
   return g_test_run ();
 }

@@ -20,6 +20,7 @@
 #include "goodix55a2.h"
 #include "goodix55a2-secrets.h"
 #include "goodix-tls-session.h"
+#include "goodix-tls-config.h"
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -633,41 +634,6 @@ goodix55a2_build_nop_preamble (void)
   return packet;
 }
 
-static gint
-config_entry (GByteArray *config,
-              guint8      section,
-              guint16     tag)
-{
-  guint base, size, i;
-
-  if (config->len < 3)
-    return -1;
-  base = config->data[1 + section * 2];
-  size = config->data[2 + section * 2];
-  if (base + size > config->len)
-    return -1;
-
-  for (i = base; i + 4 <= base + size; i += 4)
-    {
-      if (FP_READ_UINT16_LE (config->data + i) == tag)
-        return i + 2;
-    }
-  return -1;
-}
-
-static void
-config_fix_checksum (GByteArray *config)
-{
-  guint sum = 0xa5a5;
-  gsize i;
-
-  for (i = 0; i + 2 < config->len; i += 2)
-    sum = (sum + FP_READ_UINT16_LE (config->data + i)) & 0xffff;
-  sum = (0x10000 - sum) & 0xffff;
-  config->data[config->len - 2] = sum & 0xff;
-  config->data[config->len - 1] = sum >> 8;
-}
-
 static gboolean
 goodix55a2_apply_otp_calibration (FpiDeviceGoodix55a2 *self,
                                   const guint8        *otp,
@@ -675,47 +641,31 @@ goodix55a2_apply_otp_calibration (FpiDeviceGoodix55a2 *self,
                                   GError             **error)
 {
   g_autoptr(GByteArray) config = g_byte_array_new ();
-  gint offset;
+  GError *local_error = NULL;
 
   g_byte_array_append (config, chip_config, sizeof (chip_config));
 
-  if (otp_len >= 0x18 && otp[0x16] != 0 &&
-      otp[0x16] + otp[0x17] == 0xff)
+  if (goodix_tls_config_apply_otp (config, otp, otp_len, &local_error))
     {
-      guint8 v = otp[0x16];
-      guint16 tcode = ((v >> 4) + 1) << 4;
-      guint8 diff = ((((v & 0xf) + 2) * 100 << 8) / tcode / 3) >> 4;
+      gint tcode_offset = goodix_tls_config_find_entry (config, 4, 0x5c);
+      gint fdt_offset = goodix_tls_config_find_entry (config, 2, 0x82);
 
-      offset = config_entry (config, 4, 0x5c);
-      if (offset < 0)
-        {
-          g_set_error_literal (error, FP_DEVICE_ERROR,
-                               FP_DEVICE_ERROR_PROTO,
-                               "GF3206 config has no tcode entry");
-          return FALSE;
-        }
-      config->data[offset] = tcode & 0xff;
-      config->data[offset + 1] = tcode >> 8;
-
-      offset = config_entry (config, 2, 0x82);
-      if (offset < 0)
-        {
-          g_set_error_literal (error, FP_DEVICE_ERROR,
-                               FP_DEVICE_ERROR_PROTO,
-                               "GF3206 config has no FDT delta entry");
-          return FALSE;
-        }
-      config->data[offset + 1] = diff;
-
-      fp_dbg ("GF3206 OTP calibration: tcode 0x%x, fdt delta 0x%x",
-              tcode, diff);
+      if (tcode_offset >= 0 && fdt_offset >= 0)
+        fp_dbg ("GF3206 OTP calibration: tcode 0x%x, fdt delta 0x%x",
+                FP_READ_UINT16_LE (config->data + tcode_offset),
+                config->data[fdt_offset + 1]);
+    }
+  else if (local_error)
+    {
+      g_propagate_error (error, local_error);
+      return FALSE;
     }
   else
     {
       fp_warn ("GF3206 OTP calibration missing or invalid, using default config");
     }
 
-  config_fix_checksum (config);
+  goodix_tls_config_fix_checksum (config);
   g_clear_pointer (&self->config, g_byte_array_unref);
   self->config = g_steal_pointer (&config);
   return TRUE;
