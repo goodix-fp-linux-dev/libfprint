@@ -21,7 +21,10 @@
 #include "drivers/goodix-tls-session.h"
 #include "drivers/goodix55a2-psk-provision.h"
 #include "goodix_proto_ref.h"
+#include <gusb.h>
+
 #include "fp-device.h"
+#include "fpi-device.h"
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
 #include "fpi-image.h"
@@ -1835,6 +1838,55 @@ test_nngate_keep_mad_dominance (void)
   g_assert_true (goodix_tls_nngate_predict (&GOODIX_TLS_NNGATE_KEEP_MODEL, &f));
 }
 
+
+static void
+test_recovery_classifier (void)
+{
+  GError *err;
+
+  err = g_error_new_literal (G_USB_DEVICE_ERROR,
+                             G_USB_DEVICE_ERROR_NO_DEVICE,
+                             "No such device");
+  g_assert_true (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  err = g_error_new_literal (G_USB_DEVICE_ERROR,
+                             G_USB_DEVICE_ERROR_IO, "transfer failed");
+  g_assert_true (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  err = g_error_new_literal (G_USB_DEVICE_ERROR,
+                             G_USB_DEVICE_ERROR_TIMED_OUT, "timeout");
+  g_assert_true (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  err = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout");
+  g_assert_true (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  /* Protocol and PSK errors must not trigger a USB reset/reopen. */
+  err = fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
+                                  "Unknown Goodix reply type");
+  g_assert_false (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  err = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                 "GF3206 sensor PSK does not match");
+  g_assert_false (goodix55a2_error_is_recoverable_usb (err));
+  g_clear_error (&err);
+
+  g_assert_false (goodix55a2_error_is_recoverable_usb (NULL));
+}
+
+static void
+test_recovery_constants (void)
+{
+  /* The policy is part of the driver contract: two retries, delayed
+   * by 250 ms, after a USB port reset. */
+  g_assert_cmpuint (GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS, ==, 2);
+  g_assert_cmpuint (GOODIX55A2_OPEN_RECOVERY_DELAY_MS, ==, 250);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -1933,6 +1985,10 @@ main (int argc, char *argv[])
                    test_nngate_score_matches_spike);
   g_test_add_func ("/goodix55a2/nngate/keep-mad-dominance",
                    test_nngate_keep_mad_dominance);
+  g_test_add_func ("/goodix55a2/recovery/error-classifier",
+                   test_recovery_classifier);
+  g_test_add_func ("/goodix55a2/recovery/constants",
+                   test_recovery_constants);
 
   return g_test_run ();
 }

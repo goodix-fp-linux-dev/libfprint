@@ -26,6 +26,8 @@
 #define GOODIX55A2_Q13_ONE           (1 << 13)
 #define GOODIX55A2_CALIBRATION_FRAMES 13
 #define GOODIX55A2_CALIBRATION_VALIDATE_FRAMES 3
+#define GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS 2
+#define GOODIX55A2_OPEN_RECOVERY_DELAY_MS 250
 
 /* The generic stitcher's cross-correlation collapses on the periodic ridge
  * pattern of this sensor. Following the proven goodix55x4 pipeline, each
@@ -81,3 +83,8 @@ void goodix55a2_stripe_contrast (guint8 *stripe);
 guint goodix55a2_stripe_mad (const guint8 *a,
                              const guint8 *b);
 FpImage *goodix55a2_assemble_swipe (GSList *frames);
+
+/* Recoverable transport failures (USB device gone, IO, or timeout) are
+ * distinct from protocol/PSK failures. Recovery performs a bounded
+ * port reset and re-open; permanent errors are reported immediately. */
+gboolean goodix55a2_error_is_recoverable_usb (const GError *error);

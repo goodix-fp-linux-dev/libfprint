@@ -155,6 +155,24 @@ swipe_get_pixel (struct fpi_frame_asmbl_ctx *ctx,
   return frame->data[y * ctx->frame_width + x];
 }
 
+gboolean
+goodix55a2_error_is_recoverable_usb (const GError *error)
+{
+  if (error == NULL)
+    return FALSE;
+
+  /* GUsb reports a disconnected or autosuspended device as NO_DEVICE;
+   * timeouts and generic IO failures are likewise transient transport
+   * faults. Protocol and application errors are not recoverable here. */
+  return g_error_matches (error, G_USB_DEVICE_ERROR,
+                          G_USB_DEVICE_ERROR_NO_DEVICE) ||
+         g_error_matches (error, G_USB_DEVICE_ERROR,
+                          G_USB_DEVICE_ERROR_IO) ||
+         g_error_matches (error, G_USB_DEVICE_ERROR,
+                          G_USB_DEVICE_ERROR_TIMED_OUT) ||
+         g_error_matches (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
+}
+
 FpImage *
 goodix55a2_assemble_swipe (GSList *frames)
 {

@@ -69,6 +69,7 @@ struct _FpiDeviceGoodix55a2
   guint8         interface_number;
   guint8         bulk_in;
   guint8         bulk_out;
+  guint          open_recovery_attempts;
   gboolean       deactivating;
   gboolean       scan_delayed;
   FpiImageDeviceState state;
@@ -195,6 +196,12 @@ exchange_free (Goodix55a2Exchange *exchange)
 }
 
 static void exchange_read_more (FpiSsm *ssm);
+static void dev_open (FpImageDevice *device);
+static void release_interface (FpiDeviceGoodix55a2 *self,
+                               GError             **error);
+static void clear_swipe_frames (FpiDeviceGoodix55a2 *self);
+static void reset_usb_and_reopen (FpiDeviceGoodix55a2 *self,
+                                  GError              *error);
 
 static GCancellable *
 transfer_cancellable (FpiDeviceGoodix55a2 *self)
@@ -1224,6 +1231,54 @@ failure:
   fpi_ssm_mark_failed (ssm, g_steal_pointer (&error));
 }
 
+static gboolean
+reset_usb_port (FpiDeviceGoodix55a2 *self,
+                GError             **error)
+{
+  GUsbDevice *usb = fpi_device_get_usb_device (FP_DEVICE (self));
+  GError *reset_error = NULL;
+
+  release_interface (self, NULL);
+  if (!g_usb_device_reset (usb, &reset_error))
+    {
+      g_propagate_error (error, reset_error);
+      return FALSE;
+    }
+  return TRUE;
+}
+
+static void
+reset_usb_and_reopen (FpiDeviceGoodix55a2 *self,
+                      GError              *error)
+{
+  GError *reset_error = NULL;
+
+  g_clear_pointer (&self->tls_session, goodix_tls_session_free);
+  explicit_bzero (self->tls_psk, sizeof (self->tls_psk));
+  explicit_bzero (self->expected_pmk_hash,
+                  sizeof (self->expected_pmk_hash));
+  self->psk_reset_active = FALSE;
+  self->calibration_valid = FALSE;
+  self->calibration_cached = FALSE;
+  self->calibration_index = 0;
+  self->calibration_attempts = 0;
+  g_byte_array_set_size (self->rx_buffer, 0);
+  g_clear_pointer (&self->last_replies, g_ptr_array_unref);
+  clear_swipe_frames (self);
+
+  if (!reset_usb_port (self, &reset_error))
+    {
+      g_warning ("GF3206 USB reset failed: %s", reset_error->message);
+      g_clear_error (&reset_error);
+    }
+
+  /* dev_open() is the only entry point that performs PSK selection and
+   * interface claiming. It re-enters through the same path used for a
+   * first open, so recovery preserves PSK/custom-key handling. */
+  dev_open (FP_IMAGE_DEVICE (self));
+  g_clear_error (&error);
+}
+
 static void
 release_interface (FpiDeviceGoodix55a2 *self,
                    GError             **error)
@@ -1246,10 +1301,25 @@ open_complete (FpiSsm *ssm,
   g_clear_pointer (&self->calibration_frames, g_free);
   if (error)
     {
+      if (goodix55a2_error_is_recoverable_usb (error) &&
+          self->open_recovery_attempts <
+            GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS)
+        {
+          self->open_recovery_attempts++;
+          fp_warn ("GF3206 transient USB error (%s); resetting port and "
+                   "retrying open (attempt %u of %u)",
+                   error->message, self->open_recovery_attempts,
+                   GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS);
+          reset_usb_and_reopen (self, error);
+          return;
+        }
+
       self->psk_reset_active = FALSE;
       g_clear_pointer (&self->tls_session, goodix_tls_session_free);
       release_interface (self, NULL);
     }
+  else
+    self->open_recovery_attempts = 0;
 
   fpi_image_device_open_complete (FP_IMAGE_DEVICE (self), error);
 }
