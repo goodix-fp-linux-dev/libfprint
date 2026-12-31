@@ -26,7 +26,6 @@
 
 #include "drivers_api.h"
 #include "goodix581a.h"
-#include "goodix581a-profile.h"
 #include "goodix-tls-image.h"
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
@@ -40,8 +39,6 @@
 
 #include <string.h>
 
-#define GOODIX581A_MAX_TRANSFER 32768
-#define GOODIX581A_USB_TIMEOUT 3000
 #define GOODIX581A_PPMM (500.0 / 25.4)
 #define GOODIX581A_DUMP_ENV "GOODIX581A_DUMP_DIR"
 
@@ -51,6 +48,7 @@ typedef struct
   gsize       write_offset;
   guint       reply_count;
   guint       replies_received;
+  guint       timeout_ms;
 } Goodix581aExchange;
 
 struct _FpiDeviceGoodix581a
@@ -208,6 +206,7 @@ static void
 exchange_read_more (FpiSsm *ssm)
 {
   FpiDeviceGoodix581a *self = FPI_DEVICE_GOODIX581A (fpi_ssm_get_device (ssm));
+  Goodix581aExchange *exchange = fpi_ssm_get_data (ssm);
   FpiUsbTransfer *transfer;
 
   if (exchange_consume_reply (ssm))
@@ -218,9 +217,10 @@ exchange_read_more (FpiSsm *ssm)
                               GOODIX581A_MAX_TRANSFER);
   transfer->ssm = ssm;
   transfer->short_is_error = FALSE;
-  fpi_usb_transfer_submit (transfer, GOODIX581A_USB_TIMEOUT,
-                           self->io_cancellable,
-                           exchange_read_cb, NULL);
+  fpi_usb_transfer_submit (
+    transfer,
+    exchange->timeout_ms ? exchange->timeout_ms : GOODIX581A_USB_TIMEOUT,
+    self->io_cancellable, exchange_read_cb, NULL);
 }
 
 enum exchange_states
@@ -276,9 +276,10 @@ exchange_run_state (FpiSsm *ssm, FpDevice *device)
 }
 
 static void
-start_exchange (FpiSsm    *parent,
-                GByteArray *packet,
-                guint       reply_count)
+start_exchange_timeout (FpiSsm     *parent,
+                        GByteArray *packet,
+                        guint       reply_count,
+                        guint       timeout_ms)
 {
   FpiDeviceGoodix581a *self =
     FPI_DEVICE_GOODIX581A (fpi_ssm_get_device (parent));
@@ -287,6 +288,7 @@ start_exchange (FpiSsm    *parent,
 
   exchange->packet = g_byte_array_ref (packet);
   exchange->reply_count = reply_count;
+  exchange->timeout_ms = timeout_ms;
   g_clear_pointer (&self->last_replies, g_ptr_array_unref);
   self->last_replies = g_ptr_array_new_with_free_func (
     (GDestroyNotify) g_byte_array_unref);
@@ -295,6 +297,15 @@ start_exchange (FpiSsm    *parent,
                        EXCHANGE_NUM_STATES);
   fpi_ssm_set_data (child, exchange, (GDestroyNotify) exchange_free);
   fpi_ssm_start_subsm (parent, child);
+}
+
+static void
+start_exchange (FpiSsm    *parent,
+                GByteArray *packet,
+                guint       reply_count)
+{
+  start_exchange_timeout (parent, packet, reply_count,
+                          GOODIX581A_USB_TIMEOUT);
 }
 
 static void
@@ -307,6 +318,21 @@ start_command (FpiSsm       *parent,
   g_autoptr(GByteArray) packet =
     goodix_tls_build_command (command, payload, payload_len);
   start_exchange (parent, packet, reply_count);
+}
+
+/* Like start_command, but with a custom timeout for the exchange's
+ * read transfers (image captures). */
+static void
+start_command_timeout (FpiSsm       *parent,
+                       guint8         command,
+                       const guint8  *payload,
+                       gsize          payload_len,
+                       guint          reply_count,
+                       guint          timeout_ms)
+{
+  g_autoptr(GByteArray) packet =
+    goodix_tls_build_command (command, payload, payload_len);
+  start_exchange_timeout (parent, packet, reply_count, timeout_ms);
 }
 
 /* Reply count the fork's goodix_send_protocol expects: commands sent with
@@ -1151,7 +1177,9 @@ capture_run_state (FpiSsm *ssm, FpDevice *device)
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case CAPTURE_SEND:
-      start_command (ssm, 0x20, capture->payload, capture->payload_len, 2);
+      start_command_timeout (ssm, 0x20, capture->payload,
+                             capture->payload_len, 2,
+                             GOODIX581A_IMAGE_TIMEOUT);
       break;
 
     case CAPTURE_DECRYPT:

@@ -325,6 +325,19 @@ test_otp_zero_no_patch (void)
   g_assert_cmpmem (cfg, sizeof (cfg), goodix581a_config, sizeof (goodix581a_config));
 }
 
+static void
+test_timeouts (void)
+{
+  /* Original PR #48: 32 KiB bulk-IN, 1500 ms twice for an image
+   * (image_timeout = 5000). Image captures (start_capture, Mode 1 +
+   * Mode 5) use the long timeout; command exchanges keep 3000 ms. */
+  g_assert_cmpuint (GOODIX581A_MAX_TRANSFER, ==, 0x8000);
+  g_assert_cmpuint (GOODIX581A_MAX_TRANSFER, ==, 32768);
+  g_assert_cmpuint (GOODIX581A_USB_TIMEOUT, ==, 3000);
+  g_assert_cmpuint (GOODIX581A_IMAGE_TIMEOUT, ==, 5000);
+  g_assert_cmpuint (GOODIX581A_IMAGE_TIMEOUT, >, GOODIX581A_USB_TIMEOUT);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -340,6 +353,7 @@ main (int argc, char *argv[])
                    test_otp_crc8_and_decode);
   g_test_add_func ("/goodix581a/otp/patch-payloads", test_otp_patch_payloads);
   g_test_add_func ("/goodix581a/otp/zero-no-patch", test_otp_zero_no_patch);
+  g_test_add_func ("/goodix581a/timeouts", test_timeouts);
 
   return g_test_run ();
 }

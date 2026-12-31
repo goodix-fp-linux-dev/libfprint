@@ -29,3 +29,12 @@
 #include "goodix-tls-image.h"
 
 #include "goodix581a-profile.h"
+
+/* Command exchanges use the short timeout; image captures (Mode 1
+ * reference + Mode 5 live, via start_capture) use the long one: the
+ * Windows driver waits 1500 ms twice for an image, and a padded reply
+ * can leave a larger URB incomplete; the image arrives after the 0x20
+ * acknowledgement. Matches the original's image_timeout = 5000. */
+#define GOODIX581A_USB_TIMEOUT 3000
+#define GOODIX581A_IMAGE_TIMEOUT 5000
+#define GOODIX581A_MAX_TRANSFER 32768 /* 0x8000, bulk-IN URB size */
