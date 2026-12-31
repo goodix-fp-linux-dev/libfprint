@@ -215,6 +215,7 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix53x5_proto.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
     if test_name == 'goodix533c'
         test_extra_sources += '../libfprint/drivers/goodix533c/goodix533c-profile.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
@@ -236,14 +237,26 @@ foreach test_name: unit_tests
     endif
     if test_name == 'goodix511'
         test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
     if test_name == 'goodix5503'
         test_extra_sources += '../libfprint/drivers/goodix5503-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
     if test_name == 'goodix5e0a'
         test_extra_sources += '../libfprint/drivers/goodix5e0a-profile.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+    endif
     if test_name == 'goodix581a'
         test_extra_sources += '../libfprint/drivers/goodix581a-profile.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
