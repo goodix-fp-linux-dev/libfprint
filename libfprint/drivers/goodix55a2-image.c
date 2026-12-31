@@ -14,9 +14,7 @@
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
 #include "fpi-device.h"
-
-#include <math.h>
-#include <string.h>
+#include "goodix-tls-image.h"
 
 
 gboolean
@@ -106,25 +104,9 @@ goodix55a2_unpack_frame (const guint8 *packed,
   return TRUE;
 }
 
-static gint
-compare_u16 (gconstpointer a,
-             gconstpointer b)
-{
-  guint16 lhs = *(const guint16 *) a;
-  guint16 rhs = *(const guint16 *) b;
-
-  return (lhs > rhs) - (lhs < rhs);
-}
-
-static gint
-compare_double (gconstpointer a,
-                gconstpointer b)
-{
-  gdouble lhs = *(const gdouble *) a;
-  gdouble rhs = *(const gdouble *) b;
-
-  return (lhs > rhs) - (lhs < rhs);
-}
+/* The geometry-independent image math lives in goodix-tls-image.c; these
+ * wrappers bind the GF3206 dimensions/constants so driver and tests keep
+ * calling the 55a2 API. */
 
 gboolean
 goodix55a2_build_calibration (const guint16 *frames,
@@ -132,26 +114,9 @@ goodix55a2_build_calibration (const guint16 *frames,
                               guint16       *baseline,
                               GError       **error)
 {
-  g_autofree guint16 *samples = NULL;
-
-  if (frame_count == 0 || !(frame_count & 1))
-    {
-      g_set_error_literal (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_DATA_INVALID,
-                           "GF3206 calibration requires an odd number of frames");
-      return FALSE;
-    }
-
-  samples = g_new (guint16, frame_count);
-  for (guint pixel = 0; pixel < GOODIX55A2_IMAGE_PIXELS; pixel++)
-    {
-      for (guint frame = 0; frame < frame_count; frame++)
-        samples[frame] = frames[frame * GOODIX55A2_IMAGE_PIXELS + pixel];
-
-      qsort (samples, frame_count, sizeof (*samples), compare_u16);
-      baseline[pixel] = samples[frame_count / 2];
-    }
-
-  return TRUE;
+  return goodix_tls_image_build_calibration (frames, frame_count,
+                                             GOODIX55A2_IMAGE_PIXELS,
+                                             baseline, error);
 }
 
 gboolean
@@ -161,42 +126,12 @@ goodix55a2_calibration_is_stable (const guint16 *frames,
                                   gdouble        maximum_mean_deviation,
                                   GError       **error)
 {
-  g_autofree gdouble *frame_deviations = g_new (gdouble, frame_count);
-
-  for (guint frame = 0; frame < frame_count; frame++)
-    {
-      guint64 deviation = 0;
-      guint count = 0;
-
-      for (guint y = 1; y + 1 < GOODIX55A2_IMAGE_HEIGHT; y++)
-        for (guint x = 1; x + 1 < GOODIX55A2_IMAGE_WIDTH; x++)
-          {
-            guint index = y * GOODIX55A2_IMAGE_WIDTH + x;
-            guint16 value = frames[frame * GOODIX55A2_IMAGE_PIXELS + index];
-
-            deviation += value > baseline[index] ?
-                         value - baseline[index] : baseline[index] - value;
-            count++;
-          }
-
-      frame_deviations[frame] = (gdouble) deviation / count;
-    }
-
-  qsort (frame_deviations, frame_count, sizeof (*frame_deviations),
-         compare_double);
-  if (frame_deviations[frame_count / 2] > maximum_mean_deviation)
-    {
-      g_set_error (error, FP_DEVICE_ERROR,
-                   FP_DEVICE_ERROR_DATA_INVALID,
-                   "GF3206 calibration frames are not stable "
-                   "(median deviation %.1f, max %.1f; limit %.1f)",
-                   frame_deviations[frame_count / 2],
-                   frame_deviations[frame_count - 1],
-                   maximum_mean_deviation);
-      return FALSE;
-    }
-
-  return TRUE;
+  return goodix_tls_image_calibration_stable (frames, frame_count,
+                                              GOODIX55A2_IMAGE_WIDTH,
+                                              GOODIX55A2_IMAGE_HEIGHT, 1,
+                                              GOODIX55A2_IMAGE_PIXELS,
+                                              baseline,
+                                              maximum_mean_deviation, error);
 }
 
 void
@@ -205,87 +140,17 @@ goodix55a2_flat_field (const guint16 *raw,
                        const guint16 *kr_q13,
                        guint16       *corrected)
 {
-  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
-    {
-      guint denominator = kr_q13 && kr_q13[i] ? kr_q13[i] : GOODIX55A2_Q13_ONE;
-      guint signal = baseline[i] > raw[i] ? baseline[i] - raw[i] : 0;
-      guint64 value = (guint64) signal * GOODIX55A2_Q13_ONE + denominator / 2;
-
-      corrected[i] = MIN (value / denominator, 4095);
-    }
-}
-
-static gdouble
-percentile_from_histogram (const guint *histogram,
-                           guint        count,
-                           gdouble      percentile)
-{
-  gdouble rank = (count - 1) * percentile;
-  guint lower_rank = floor (rank);
-  guint upper_rank = ceil (rank);
-  guint seen = 0;
-  guint lower = 0;
-  guint upper = 0;
-
-  for (guint value = 0; value <= 4095; value++)
-    {
-      if (seen <= lower_rank && lower_rank < seen + histogram[value])
-        lower = value;
-      if (seen <= upper_rank && upper_rank < seen + histogram[value])
-        {
-          upper = value;
-          break;
-        }
-      seen += histogram[value];
-    }
-
-  return lower + (rank - lower_rank) * (upper - lower);
+  goodix_tls_image_flat_field (raw, baseline, kr_q13, corrected,
+                               GOODIX55A2_IMAGE_PIXELS,
+                               GOODIX55A2_Q13_ONE);
 }
 
 void
 goodix55a2_normalize (const guint16 *corrected,
                       guint8        *image)
 {
-  guint histogram[4096] = { 0 };
-  guint nonzero = 0;
-  guint interior = 0;
-  gdouble low;
-  gdouble high;
-
-  for (guint y = 1; y + 1 < GOODIX55A2_IMAGE_HEIGHT; y++)
-    for (guint x = 1; x + 1 < GOODIX55A2_IMAGE_WIDTH; x++)
-      {
-        guint16 value = MIN (corrected[y * GOODIX55A2_IMAGE_WIDTH + x], 4095);
-
-        interior++;
-        if (value)
-          {
-            histogram[value]++;
-            nonzero++;
-          }
-      }
-
-  if (!nonzero)
-    {
-      memset (histogram, 0, sizeof (histogram));
-      histogram[0] = interior;
-      nonzero = interior;
-    }
-
-  low = percentile_from_histogram (histogram, nonzero, 0.01);
-  high = percentile_from_histogram (histogram, nonzero, 0.99);
-  if (high <= low)
-    {
-      memset (image, 0, GOODIX55A2_IMAGE_PIXELS);
-      return;
-    }
-
-  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
-    {
-      gdouble scaled = (corrected[i] - low) * 255.0 / (high - low);
-
-      image[i] = CLAMP ((gint) nearbyint (scaled), 0, 255);
-    }
+  goodix_tls_image_normalize_u16 (corrected, GOODIX55A2_IMAGE_WIDTH,
+                                  GOODIX55A2_IMAGE_HEIGHT, 1, image);
 }
 
 void
@@ -293,22 +158,9 @@ goodix55a2_finger_metrics (const guint16 *corrected,
                            gdouble       *mean,
                            gdouble       *active_fraction)
 {
-  guint64 sum = 0;
-  guint active = 0;
-  guint count = 0;
-
-  for (guint y = 1; y + 1 < GOODIX55A2_IMAGE_HEIGHT; y++)
-    for (guint x = 1; x + 1 < GOODIX55A2_IMAGE_WIDTH; x++)
-      {
-        guint16 value = corrected[y * GOODIX55A2_IMAGE_WIDTH + x];
-
-        sum += value;
-        active += value > 24;
-        count++;
-      }
-
-  *mean = (gdouble) sum / count;
-  *active_fraction = (gdouble) active / count;
+  goodix_tls_image_finger_metrics (corrected, GOODIX55A2_IMAGE_WIDTH,
+                                   GOODIX55A2_IMAGE_HEIGHT, 1, 24,
+                                   mean, active_fraction);
 }
 
 void
@@ -328,49 +180,14 @@ goodix55a2_crop_stripe (const guint8 *full,
 void
 goodix55a2_stripe_contrast (guint8 *stripe)
 {
-  guint hist[256] = { 0 };
-  guint px = GOODIX55A2_STRIPE_PIXELS;
-  guint lo = 0, hi = 255, cum = 0;
-
-  g_return_if_fail (stripe != NULL);
-
-  /* Per-stripe 5/95 percentile stretch so NBIS gets strong ridge contrast. */
-  for (guint i = 0; i < px; i++)
-    hist[stripe[i]]++;
-  for (guint v = 0; v < 256; v++)
-    {
-      cum += hist[v];
-      if (lo == 0 && cum >= px * 5 / 100)
-        lo = v;
-      if (cum >= px * 95 / 100)
-        {
-          hi = v;
-          break;
-        }
-    }
-  if (hi <= lo)
-    hi = lo + 1;
-
-  for (guint i = 0; i < px; i++)
-    {
-      gint v = ((gint) stripe[i] - (gint) lo) * 255 /
-               ((gint) hi - (gint) lo);
-      stripe[i] = (guint8) CLAMP (v, 0, 255);
-    }
+  goodix_tls_image_contrast_stretch (stripe, GOODIX55A2_STRIPE_PIXELS);
 }
 
 guint
 goodix55a2_stripe_mad (const guint8 *a,
                        const guint8 *b)
 {
-  guint64 sum = 0;
-
-  g_return_val_if_fail (a != NULL && b != NULL, 0);
-
-  for (guint i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
-    sum += a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
-
-  return (guint) (sum / GOODIX55A2_STRIPE_PIXELS);
+  return goodix_tls_image_mean_abs_diff (a, b, GOODIX55A2_STRIPE_PIXELS);
 }
 
 static unsigned char
