@@ -161,6 +161,11 @@ driver_sources = {
           'drivers/goodix-tls-proto.c',
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
           'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix53x5' :
+        [ 'drivers/goodix53x5.c', 'drivers/goodix53x5-profile.c',
+          'drivers/goodix53x5_proto.c',
+          'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-config.c' ],
 
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],

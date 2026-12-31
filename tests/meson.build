@@ -156,6 +156,7 @@ unit_tests = [
     'goodix55a2',
     'goodix5503',
     'goodix581a',
+    'goodix53x5',
 ]
 
 if 'virtual_image' in drivers
@@ -204,6 +205,12 @@ foreach test_name: unit_tests
 
     basename = 'test-' + test_name
     test_extra_sources = []
+    if test_name == 'goodix53x5'
+        test_extra_sources += '../libfprint/drivers/goodix53x5-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix53x5_proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
     if test_name == 'goodix55a2'
         test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
         test_extra_sources += '../libfprint/drivers/goodix55a2-secrets.c'
