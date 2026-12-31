@@ -13,7 +13,10 @@
 
 #include <glib.h>
 
-#define GOODIX55A2_PSK_LEN 32
+#include "goodix-tls-psk.h"
+
+/* GF3206/RTSEC preset-PSK keys and hashes are 32 bytes. */
+#define GOODIX55A2_PSK_LEN GOODIX_TLS_PSK_LEN
 #define GOODIX55A2_PSK_FILE_ENV "GOODIX55A2_PSK_FILE"
 #define GOODIX55A2_PSK_FILE_DEFAULT "/etc/goodix55a2/psk.hex"
 
