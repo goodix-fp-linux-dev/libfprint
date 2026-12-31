@@ -159,6 +159,10 @@ unit_tests = [
     'goodix53x5',
 ]
 
+if 'goodix5e0a' in drivers
+    unit_tests += 'goodix5e0a'
+endif
+
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',
@@ -229,6 +233,8 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
     if test_name == 'goodix5503'
         test_extra_sources += '../libfprint/drivers/goodix5503-profile.c'
+    if test_name == 'goodix5e0a'
+        test_extra_sources += '../libfprint/drivers/goodix5e0a-profile.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
