@@ -14,6 +14,7 @@
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix-tls-image.h"
 #include "drivers/goodix55x4.h"
+#include "drivers/goodix511-profile.h"
 #include "drivers/goodix-tls-config.h"
 #include "drivers/goodix55a2-secrets.h"
 #include "drivers/goodix-tls-session.h"
@@ -1677,6 +1678,63 @@ test_geometry_flat_field_fit_degenerate (void)
   g_assert_cmpuint (out[3], ==, 255);
 }
 
+/* 55x4 LSQ variant of process_frame (GOODIX55X4_LSQ_FLAT_FIELD=1):
+ * flat_field_fit(frame, empty_img) -> 8-bit full frame ->
+ * crop_stripe_8bit. The flag is not test-visible beyond its default,
+ * so this pins (a) the default and (b) the driver-level golden
+ * contract: a residual orthogonal to empty_img survives the fit and
+ * the crop lands in the transposed stripe, while a pure gain/offset
+ * of empty_img is fitted away. */
+static void
+test_55x4_lsq_flat_field (void)
+{
+  g_assert_cmpuint (GOODIX55X4_LSQ_FLAT_FIELD, ==, 0);
+  g_assert_cmpuint (GOODIX511_LSQ_FLAT_FIELD, ==, 0);
+
+  /* Full 55x4 geometry: empty_img is a linear ramp; frame is
+   * 2*empty_img + 100 plus a ridge residual of +/-10 on alternating
+   * rows (orthogonal enough to survive; fit recovers a=2, b=100). */
+  g_autofree guint16 *empty = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint16 *frame = g_new (guint16, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint8 *full = g_new (guint8, GOODIX55X4_FRAME_SIZE);
+  g_autofree guint8 *stripe = g_new (guint8, GOODIX55X4_STRIPE_WIDTH *
+                                           GOODIX55X4_STRIPE_HEIGHT);
+
+  /* empty depends only on x, so the +/-10 row-parity residual is
+   * exactly orthogonal to it (equal row counts, same x distribution
+   * in every row): the fit recovers a=2, b=100 exactly. */
+  for (guint i = 0; i < GOODIX55X4_FRAME_SIZE; i++)
+    {
+      empty[i] = (guint16) (200 + (i % GOODIX55X4_WIDTH) * 10);
+      frame[i] = (guint16) (2 * empty[i] + 100 +
+                            (((i / GOODIX55X4_WIDTH) % 2) ? 10 : -10));
+    }
+
+  goodix_tls_image_flat_field_fit (frame, empty, GOODIX55X4_FRAME_SIZE,
+                                  full);
+  /* Residual is +/-10 -> stretches to 0 / 255 by row parity. */
+  for (guint y = 0; y < GOODIX55X4_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55X4_WIDTH; x++)
+      g_assert_cmpuint (full[y * GOODIX55X4_WIDTH + x], ==,
+                        (y % 2) ? 255 : 0);
+
+  goodix_tls_image_crop_stripe_8bit (&GOODIX55X4_GEOMETRY, full, stripe);
+  /* Transposed crop: stripe[c * STRIPE_WIDTH + r] =
+   * full[(r + CROP) * WIDTH + (c + CROP)], r in 0..167, c in 0..47. */
+  for (guint r = 0; r < GOODIX55X4_STRIPE_WIDTH; r++)
+    for (guint c = 0; c < GOODIX55X4_STRIPE_HEIGHT; c++)
+      g_assert_cmpuint (stripe[c * GOODIX55X4_STRIPE_WIDTH + r],
+                        ==, ((r + GOODIX55X4_CROP) % 2) ? 255 : 0);
+
+  /* Exact line (no residual): fitted away entirely. */
+  for (guint i = 0; i < GOODIX55X4_FRAME_SIZE; i++)
+    frame[i] = (guint16) (2 * empty[i] + 100);
+  goodix_tls_image_flat_field_fit (frame, empty, GOODIX55X4_FRAME_SIZE,
+                                  full);
+  for (guint i = 0; i < GOODIX55X4_FRAME_SIZE; i++)
+    g_assert_cmpuint (full[i], ==, 0);
+}
+
 static void
 test_geometry_flat_field_fit_negative_gain (void)
 {
@@ -1773,6 +1831,7 @@ main (int argc, char *argv[])
   g_test_add_func ("/goodix55x4/config-and-constants",
                    test_55x4_config_and_constants);
   g_test_add_func ("/goodix55x4/fdt-down-build", test_55x4_fdt_down_build);
+  g_test_add_func ("/goodix55x4/lsq-flat-field", test_55x4_lsq_flat_field);
   g_test_add_func ("/goodix55a2/geometry/flat-field-fit-exact",
                    test_geometry_flat_field_fit_exact);
   g_test_add_func ("/goodix55a2/geometry/flat-field-fit-residual",

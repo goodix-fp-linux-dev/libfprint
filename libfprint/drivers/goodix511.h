@@ -20,6 +20,15 @@
  * GOODIX511_PSK_FILE (see goodix511.c). Opt-in only
  * (-Ddrivers=...,goodix511) and not in default_drivers.
  *
+ * Opt-in LSQ flat-field mode: GOODIX511_LSQ_FLAT_FIELD
+ * (goodix511-profile.h) defaults to 0, preserving the
+ * calibration-subtraction + squash_frame_linear path. Set to 1 only
+ * for hardware trials: process_frame then fits
+ * frame ~= a * calibration_img + b with
+ * goodix_tls_image_flat_field_fit() and crops the 8-bit residual.
+ * Unvalidated on hardware — keep the default at 0 until a real
+ * 5110/5117 device or capture validates the LSQ variant.
+ *
  * Copyright (C) 2021 Alexander Meiler, Matthieu CHARETTE, Alireza S.N.
  * Copyright (C) 2026 Elvin Starry (port)
  *

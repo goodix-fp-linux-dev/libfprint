@@ -1160,6 +1160,22 @@ process_frame (FpiDeviceGoodix511 *self)
 
   frame = g_new (guint16, GOODIX511_FRAME_SIZE);
   memcpy (frame, self->last_frame, sizeof (guint16) * GOODIX511_FRAME_SIZE);
+
+#if GOODIX511_LSQ_FLAT_FIELD
+  /* Opt-in LSQ flat-field (GOODIX511_LSQ_FLAT_FIELD, default 0 in
+   * goodix511-profile.h): fit frame ~= a * calibration_img + b, then
+   * crop the 8-bit residual from the fit. The fit already stretches
+   * the residual to 8 bits, so no squash_frame_linear is applied.
+   * Only when a calibration frame exists; otherwise fall through to
+   * the raw frame. UNVALIDATED ON HARDWARE — see the profile header. */
+  squashed = g_new (guint8, GOODIX511_FRAME_SIZE);
+  if (self->calibration_valid)
+    goodix_tls_image_flat_field_fit (frame, self->calibration_img,
+                                     GOODIX511_FRAME_SIZE, squashed);
+  else
+    squash_frame_linear (frame, squashed, GOODIX511_FRAME_SIZE);
+  g_free (frame);
+#else
   if (self->calibration_valid)
     {
       /* Survey linear_subtract_inplace: with max = 0xffff (uint16
@@ -1175,6 +1191,7 @@ process_frame (FpiDeviceGoodix511 *self)
   squashed = g_new (guint8, GOODIX511_FRAME_SIZE);
   squash_frame_linear (frame, squashed, GOODIX511_FRAME_SIZE);
   g_free (frame);
+#endif
 
   {
     FpImage *img = crop_frame (squashed);

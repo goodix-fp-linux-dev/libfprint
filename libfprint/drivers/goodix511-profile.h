@@ -43,6 +43,25 @@
 #define GOODIX511_PSK_FLAGS    0xbb020003u
 #define GOODIX511_FIRMWARE_VERSION "GF_ST411SEC_APP_12117"
 
+/* Opt-in LSQ flat-field mode for process_frame (goodix511.c).
+ * When 1, the calibration-frame subtraction + squash_frame_linear
+ * is replaced by goodix_tls_image_flat_field_fit() (least-squares fit
+ * of frame against calibration_img, residual min-max stretched to 8
+ * bits) and the 64x80 window is cropped from that 8-bit result with
+ * crop_frame(). When 0 (the default) process_frame keeps its exact
+ * current behaviour: signed calibration subtraction clamped at zero
+ * + squash_frame_linear.
+ *
+ * Hardware-validation gate: keep 0 until the LSQ variant is
+ * validated on a real 5110/5117 device or capture. No hardware has
+ * been available, so flipping this flag is unvalidated by
+ * definition. Override at compile time with
+ * -DGOODIX511_LSQ_FLAT_FIELD=1 for hardware trials only; never ship
+ * the default as 1. */
+#ifndef GOODIX511_LSQ_FLAT_FIELD
+#define GOODIX511_LSQ_FLAT_FIELD 0
+#endif
+
 extern const GoodixTlsImageGeometry GOODIX511_GEOMETRY;
 extern const guint8 goodix511_psk_0[GOODIX511_PSK_LEN];
 extern const guint8 goodix511_config[GOODIX511_CONFIG_LEN];

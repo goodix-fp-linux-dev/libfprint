@@ -32,6 +32,24 @@
 #define GOODIX55X4_STRIPE_WIDTH  GOODIX55X4_OUT_HEIGHT /* 168 */
 #define GOODIX55X4_STRIPE_HEIGHT GOODIX55X4_OUT_WIDTH  /* 48 */
 
+/* Opt-in LSQ flat-field mode for process_frame (goodix55x4.c).
+ * When 1, the empty-frame background subtraction is replaced by
+ * goodix_tls_image_flat_field_fit() (least-squares fit of frame
+ * against empty_img, residual min-max stretched to 8 bits) and the
+ * stripe is cropped from that 8-bit result with
+ * goodix_tls_image_crop_stripe_8bit() (no >>4 squash). When 0 (the
+ * default) process_frame keeps its exact current behaviour:
+ * background_abs_diff + crop_stripe_u16 (>>4).
+ *
+ * Hardware-validation gate: keep 0 until the LSQ variant is validated
+ * on a real 55x4/55b4/55a4 device or capture. No hardware has been
+ * available, so flipping this flag is unvalidated by definition.
+ * Override at compile time with -DGOODIX55X4_LSQ_FLAT_FIELD=1 for
+ * hardware trials only; never ship the default as 1. */
+#ifndef GOODIX55X4_LSQ_FLAT_FIELD
+#define GOODIX55X4_LSQ_FLAT_FIELD 0
+#endif
+
 #define GOODIX55X4_PSK_LEN     32
 #define GOODIX55X4_CONFIG_LEN  256
 #define GOODIX55X4_RESET_NUMBER 1024

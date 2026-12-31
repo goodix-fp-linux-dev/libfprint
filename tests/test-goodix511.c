@@ -184,6 +184,15 @@ test_config_and_constants (void)
 }
 
 static void
+test_lsq_flat_field_default_off (void)
+{
+  /* Pin the opt-in default: process_frame keeps the survey
+   * calibration-subtraction + squash_frame_linear path unless the
+   * flag is flipped for a hardware trial. */
+  g_assert_cmpuint (GOODIX511_LSQ_FLAT_FIELD, ==, 0);
+}
+
+static void
 test_psk_tlv_layout (void)
 {
   /* 0xe4 reply payload layout (survey goodix_receive_preset_psk_read):
@@ -232,6 +241,8 @@ main (int argc, char *argv[])
   g_test_add_func ("/goodix511/config-and-constants",
                    test_config_and_constants);
   g_test_add_func ("/goodix511/psk-tlv-layout", test_psk_tlv_layout);
+  g_test_add_func ("/goodix511/lsq-flat-field-default-off",
+                  test_lsq_flat_field_default_off);
 
   return g_test_run ();
 }

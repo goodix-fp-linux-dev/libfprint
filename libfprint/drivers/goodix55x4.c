@@ -1163,12 +1163,32 @@ process_frame (FpiDeviceGoodix55x4 *self)
   memcpy (frame, self->last_frame, sizeof (frame));
   mean = (gint) goodix_tls_image_raw_mean (frame, GOODIX55X4_FRAME_SIZE);
 
+#if GOODIX55X4_LSQ_FLAT_FIELD
+  /* Opt-in LSQ flat-field (GOODIX55X4_LSQ_FLAT_FIELD, default 0 in
+   * goodix55x4-profile.h): fit frame ~= a * empty_img + b, then crop
+   * the 8-bit residual from the fit. The fit already stretches the
+   * residual to 8 bits, so no >>4 squash is applied. Only when a
+   * usable empty frame exists; otherwise fall through to the raw
+   * frame. UNVALIDATED ON HARDWARE — see the profile header. */
+  if (self->empty_valid &&
+      goodix_tls_image_raw_mean (self->empty_img, GOODIX55X4_FRAME_SIZE) > 500)
+    {
+      guint8 full[GOODIX55X4_FRAME_SIZE];
+
+      goodix_tls_image_flat_field_fit (frame, self->empty_img,
+                                      GOODIX55X4_FRAME_SIZE, full);
+      goodix_tls_image_crop_stripe_8bit (&GOODIX55X4_GEOMETRY, full, out);
+    }
+  else
+    goodix_tls_image_crop_stripe_u16 (&GOODIX55X4_GEOMETRY, frame, out);
+#else
   if (self->empty_valid &&
       goodix_tls_image_raw_mean (self->empty_img, GOODIX55X4_FRAME_SIZE) > 500)
     (void) goodix_tls_image_background_abs_diff (frame, self->empty_img,
                                                  GOODIX55X4_FRAME_SIZE);
 
   goodix_tls_image_crop_stripe_u16 (&GOODIX55X4_GEOMETRY, frame, out);
+#endif
   goodix_tls_image_fpn_equalize (out, GOODIX55X4_OUT_WIDTH,
                                  GOODIX55X4_OUT_HEIGHT, 4);
   goodix_tls_image_percentile_stretch (out,

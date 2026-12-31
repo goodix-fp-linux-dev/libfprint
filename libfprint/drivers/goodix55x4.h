@@ -13,6 +13,14 @@
  * has been available, so this driver is opt-in only
  * (-Ddrivers=...,goodix55x4) and not in default_drivers.
  *
+ * Opt-in LSQ flat-field mode: GOODIX55X4_LSQ_FLAT_FIELD
+ * (goodix55x4-profile.h) defaults to 0, preserving the
+ * background_abs_diff + >>4 crop path. Set to 1 only for hardware
+ * trials: process_frame then fits frame ~= a * empty_img + b with
+ * goodix_tls_image_flat_field_fit() and crops the 8-bit residual.
+ * Unvalidated on hardware — keep the default at 0 until a real
+ * 55x4/55b4/55a4 device or capture validates the LSQ variant.
+ *
  * Copyright (C) 2021 Alexander Meiler, Matthieu CHARETTE, Alireza S.N.
  * Copyright (C) 2026 Elvin Starry (port)
  *
