@@ -57,7 +57,9 @@ void          fp_image_extract_sigfm_info (FpImage            *self,
                                            GCancellable       *cancellable,
                                            GAsyncReadyCallback callback,
                                            gpointer            user_data);
-SigfmImgInfo * fp_image_get_sigfm_info (FpImage *self);
+gboolean      fp_image_extract_sigfm_info_finish (FpImage      *self,
+                                                  GAsyncResult *result,
+                                                  GError      **error);
 #endif /* HAVE_SIGFM */
 
 const guchar * fp_image_get_data (FpImage *self,

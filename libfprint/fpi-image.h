@@ -86,3 +86,10 @@ gint fpi_mean_sq_diff_norm (const guint8 *buf1,
 FpImage *fpi_image_resize (FpImage *orig,
                            guint    w_factor,
                            guint    h_factor);
+
+#ifdef HAVE_SIGFM
+/* Opaque C++ SIGFM image info; internal only (kept out of fp-image.h
+ * so the GIR scanner never sees the C++ type). */
+typedef struct SigfmImgInfo SigfmImgInfo;
+SigfmImgInfo * fp_image_get_sigfm_info (FpImage *self);
+#endif /* HAVE_SIGFM */

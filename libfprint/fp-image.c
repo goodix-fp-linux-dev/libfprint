@@ -550,6 +550,14 @@ fp_image_extract_sigfm_info (FpImage *self, GCancellable *cancellable,
                         (GDestroyNotify) fp_image_sigfm_extract_free);
   g_task_run_in_thread (task, fp_image_sigfm_extract_thread_func);
 }
+
+gboolean
+fp_image_extract_sigfm_info_finish (FpImage      *self,
+                                    GAsyncResult *result,
+                                    GError      **error)
+{
+  return g_task_propagate_boolean (G_TASK (result), error);
+}
 #endif /* HAVE_SIGFM */
 
 /**
