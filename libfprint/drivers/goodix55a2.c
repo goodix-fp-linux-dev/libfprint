@@ -1076,6 +1076,15 @@ open_run_state (FpiSsm *ssm,
                      "continuing device open");
             self->psk_reset_active = FALSE;
           }
+        else if (goodix55a2_reset_request_present ())
+          {
+            /* The sensor already matches the selected key, so an armed
+             * reset is unnecessary. Consume it here so a stale token can
+             * never trigger an unexpected write on a later mismatch. */
+            fp_info ("GF3206 PSK already matches; discarding unused "
+                     "reset request");
+            goodix55a2_reset_request_consume ();
+          }
         fpi_ssm_next_state (ssm);
         break;
       }
