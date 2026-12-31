@@ -125,6 +125,7 @@ default_drivers = [
     'upekts',
     'goodixmoc',
     'goodix55a2',
+    'goodix533c',
     'nb1010',
     'fpcmoc',
 
@@ -139,7 +140,13 @@ endian_independent_drivers = virtual_drivers + [
     'synaptics',
 ]
 
-all_drivers = default_drivers + virtual_drivers
+# Opt-in only: pulls in OpenCV (SIGFM) and the socketpair TLS server.
+# Not in default_drivers.
+all_drivers_only = [
+    'goodix533c',
+]
+
+all_drivers = default_drivers + virtual_drivers + all_drivers_only
 
 if drivers == [ 'all' ]
     drivers = all_drivers
@@ -166,6 +173,7 @@ driver_helper_mapping = {
     'goodix581a' : [ 'openssl' ],
     'goodix53x5' : [ 'openssl' ],
     'goodix5e0a' : [ 'openssl' ],
+    'goodix533c' : [ 'openssl', 'sigfm' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
@@ -203,6 +211,7 @@ udev_rules = get_option('udev_rules')
 install_udev_rules = udev_rules.enabled()
 
 optional_deps = []
+have_sigfm = false
 
 # Resolve extra dependencies
 foreach i : driver_helpers
@@ -234,6 +243,37 @@ foreach i : driver_helpers
             error('OpenSSL is required for @0@'.format(driver))
         endif
         optional_deps += openssl_dep
+        threads_dep = dependency('threads', required: false)
+        if not threads_dep.found()
+            error('threads is required for @0@'.format(driver))
+        endif
+        optional_deps += threads_dep
+    elif i == 'sigfm'
+        have_sigfm = true
+        opencv_pc = dependency('opencv5', required: false)
+        if not opencv_pc.found()
+            opencv_pc = dependency('opencv4', required: false)
+        endif
+        if not opencv_pc.found()
+            error('opencv (opencv5 or opencv4) is required for @0@'.format(driver))
+        endif
+        opencv_includes = opencv_pc.partial_dependency(compile_args: true, includes: true)
+        opencv_core = cpp.find_library('opencv_core')
+        opencv_features2d = cpp.find_library('opencv_features2d', required: false)
+        if not opencv_features2d.found()
+            opencv_features2d = cpp.find_library('opencv_features')
+        endif
+        opencv_flann = cpp.find_library('opencv_flann')
+        opencv_imgproc = cpp.find_library('opencv_imgproc')
+        opencv_dep = declare_dependency(
+            dependencies: [opencv_includes, opencv_core, opencv_features2d, opencv_flann, opencv_imgproc],
+        )
+        optional_deps += opencv_dep
+        libsigfm = static_library('sigfm',
+            'sigfm/sigfm.cpp',
+            dependencies: [opencv_dep],
+            cpp_args: ['-std=c++17'],
+            install: false)
     elif i == 'udev'
         install_udev_rules = true
 

@@ -171,6 +171,15 @@ driver_sources = {
           'drivers/goodix-tls-proto.c',
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
           'drivers/goodix-tls-session.c' ],
+    'goodix533c' :
+        [ 'drivers/goodix533c/goodix533c.c',
+          'drivers/goodix533c/goodix533c-profile.c',
+          'drivers/goodix533c/goodix533c-match.c',
+          'drivers/goodix533c/goodix533c-enroll.c',
+          'drivers/goodix533c/goodix533c-auth.c',
+          'drivers/goodix533c/goodixtls.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-image.c' ],
 
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],
@@ -190,6 +199,7 @@ helper_sources = {
     'virtual' :
         [ 'drivers/virtual-device-listener.c' ],
     'openssl' : [],
+    'sigfm' : [],
 }
 
 drivers_sources = []
@@ -289,15 +299,25 @@ libfprint_private = static_library('fprint-private',
     link_with: libnbis,
     install: false)
 
+libfprint_drivers_link_with = [libfprint_private]
+if have_sigfm
+    libfprint_drivers_link_with += libsigfm
+endif
+
 libfprint_drivers = static_library('fprint-drivers',
     sources: drivers_sources,
     c_args: drivers_cflags,
     dependencies: deps,
-    link_with: libfprint_private,
+    link_with: libfprint_drivers_link_with,
     install: false)
 
 mapfile = files('libfprint.ver')
 vflag = '-Wl,--version-script,@0@/@1@'.format(meson.source_root(), mapfile[0])
+
+libfprint_link_with = [libfprint_drivers, libfprint_private]
+if have_sigfm
+    libfprint_link_with += libsigfm
+endif
 
 libfprint = shared_library(versioned_libname.split('lib')[1],
     sources: [
@@ -308,7 +328,7 @@ libfprint = shared_library(versioned_libname.split('lib')[1],
     version: libversion,
     link_args : vflag,
     link_depends : mapfile,
-    link_with: [libfprint_drivers, libfprint_private],
+    link_with: libfprint_link_with,
     dependencies: deps,
     install: true)
 
@@ -326,14 +346,27 @@ install_headers(['fprint.h'] + libfprint_public_headers,
     subdir: versioned_libname
 )
 
+libfprint_private_dep_link_with = [libfprint_private]
+if have_sigfm
+    libfprint_private_dep_link_with += libsigfm
+endif
+
 libfprint_private_dep = declare_dependency(
     include_directories: include_directories('.'),
-    link_with: libfprint_private,
+    link_with: libfprint_private_dep_link_with,
     dependencies: [
         deps,
         libfprint_dep,
     ]
 )
+
+if 'goodix533c' in drivers
+    goodix533c_capture_test = executable('goodix533c-capture-test',
+        'drivers/goodix533c/capture_test.c',
+        dependencies: libfprint_private_dep,
+        link_with: libfprint_drivers,
+        install: false)
+endif
 
 udev_hwdb = executable('fprint-list-udev-hwdb',
     'fprint-list-udev-hwdb.c',

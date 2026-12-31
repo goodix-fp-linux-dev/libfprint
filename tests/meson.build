@@ -157,6 +157,7 @@ unit_tests = [
     'goodix5503',
     'goodix581a',
     'goodix53x5',
+    'goodix533c',
 ]
 
 if 'goodix5e0a' in drivers
@@ -214,6 +215,10 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix53x5_proto.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    if test_name == 'goodix533c'
+        test_extra_sources += '../libfprint/drivers/goodix533c/goodix533c-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
     endif
     if test_name == 'goodix55a2'
         test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
