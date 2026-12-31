@@ -25,7 +25,24 @@
 #define GOODIX55A2_Q13_ONE           (1 << 13)
 #define GOODIX55A2_CALIBRATION_FRAMES 13
 #define GOODIX55A2_CALIBRATION_VALIDATE_FRAMES 3
-#define GOODIX55A2_ASSEMBLED_WIDTH   (GOODIX55A2_IMAGE_WIDTH + GOODIX55A2_IMAGE_WIDTH / 2)
+
+/* The generic stitcher's cross-correlation collapses on the periodic ridge
+ * pattern of this sensor. Following the proven goodix55x4 pipeline, each
+ * 176x54 frame is cropped to a clean 168x48 stripe and distinct stripes are
+ * stacked edge-to-edge with a fixed 48-row step (no correlation). */
+#define GOODIX55A2_STRIPE_CROP_X      4
+#define GOODIX55A2_STRIPE_CROP_Y      3
+#define GOODIX55A2_STRIPE_WIDTH       (GOODIX55A2_IMAGE_WIDTH - 2 * GOODIX55A2_STRIPE_CROP_X)
+#define GOODIX55A2_STRIPE_HEIGHT      (GOODIX55A2_IMAGE_HEIGHT - 2 * GOODIX55A2_STRIPE_CROP_Y)
+#define GOODIX55A2_STRIPE_PIXELS      (GOODIX55A2_STRIPE_WIDTH * GOODIX55A2_STRIPE_HEIGHT)
+#define GOODIX55A2_SWIPE_MIN_STRIPES  12
+#define GOODIX55A2_SWIPE_MAX_STRIPES  60
+/* Hard bound on processed frames for one gesture, including near-duplicates
+ * that are not stored, so a stationary finger cannot stream forever. */
+#define GOODIX55A2_SWIPE_MAX_FRAMES   250
+/* Mean per-pixel 8-bit difference vs the last kept stripe above which a frame
+ * covers sufficiently new finger area to be stored. */
+#define GOODIX55A2_STRIPE_KEEP_MAD    22
 
 gboolean goodix55a2_select_bulk_endpoints (const guint8 *addresses,
                                             gsize         address_count,
@@ -86,4 +103,9 @@ void goodix55a2_normalize (const guint16 *corrected,
 void goodix55a2_finger_metrics (const guint16 *corrected,
                                 gdouble       *mean,
                                 gdouble       *active_fraction);
+void goodix55a2_crop_stripe (const guint8 *full,
+                             guint8       *stripe);
+void goodix55a2_stripe_contrast (guint8 *stripe);
+guint goodix55a2_stripe_mad (const guint8 *a,
+                             const guint8 *b);
 FpImage *goodix55a2_assemble_swipe (GSList *frames);

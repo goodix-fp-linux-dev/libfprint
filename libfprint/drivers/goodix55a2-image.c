@@ -541,6 +541,68 @@ goodix55a2_finger_metrics (const guint16 *corrected,
   *active_fraction = (gdouble) active / count;
 }
 
+void
+goodix55a2_crop_stripe (const guint8 *full,
+                        guint8       *stripe)
+{
+  g_return_if_fail (full != NULL && stripe != NULL);
+
+  /* full is a 176x54 row-major 8-bit image; drop the bogus edge rows/cols. */
+  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
+      stripe[y * GOODIX55A2_STRIPE_WIDTH + x] =
+        full[(y + GOODIX55A2_STRIPE_CROP_Y) * GOODIX55A2_IMAGE_WIDTH +
+             (x + GOODIX55A2_STRIPE_CROP_X)];
+}
+
+void
+goodix55a2_stripe_contrast (guint8 *stripe)
+{
+  guint hist[256] = { 0 };
+  guint px = GOODIX55A2_STRIPE_PIXELS;
+  guint lo = 0, hi = 255, cum = 0;
+
+  g_return_if_fail (stripe != NULL);
+
+  /* Per-stripe 5/95 percentile stretch so NBIS gets strong ridge contrast. */
+  for (guint i = 0; i < px; i++)
+    hist[stripe[i]]++;
+  for (guint v = 0; v < 256; v++)
+    {
+      cum += hist[v];
+      if (lo == 0 && cum >= px * 5 / 100)
+        lo = v;
+      if (cum >= px * 95 / 100)
+        {
+          hi = v;
+          break;
+        }
+    }
+  if (hi <= lo)
+    hi = lo + 1;
+
+  for (guint i = 0; i < px; i++)
+    {
+      gint v = ((gint) stripe[i] - (gint) lo) * 255 /
+               ((gint) hi - (gint) lo);
+      stripe[i] = (guint8) CLAMP (v, 0, 255);
+    }
+}
+
+guint
+goodix55a2_stripe_mad (const guint8 *a,
+                       const guint8 *b)
+{
+  guint64 sum = 0;
+
+  g_return_val_if_fail (a != NULL && b != NULL, 0);
+
+  for (guint i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
+    sum += a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
+
+  return (guint) (sum / GOODIX55A2_STRIPE_PIXELS);
+}
+
 static unsigned char
 swipe_get_pixel (struct fpi_frame_asmbl_ctx *ctx,
                  struct fpi_frame           *frame,
@@ -554,14 +616,25 @@ FpImage *
 goodix55a2_assemble_swipe (GSList *frames)
 {
   struct fpi_frame_asmbl_ctx context = {
-    .frame_width = GOODIX55A2_IMAGE_WIDTH,
-    .frame_height = GOODIX55A2_IMAGE_HEIGHT,
-    .image_width = GOODIX55A2_ASSEMBLED_WIDTH,
+    .frame_width = GOODIX55A2_STRIPE_WIDTH,
+    .frame_height = GOODIX55A2_STRIPE_HEIGHT,
+    .image_width = GOODIX55A2_STRIPE_WIDTH,
     .get_pixel = swipe_get_pixel,
   };
+  guint idx = 0;
 
   g_return_val_if_fail (frames != NULL, NULL);
 
-  fpi_do_movement_estimation (&context, frames);
+  /* Frames are already motion-distinct stripes. Stack them edge-to-edge with a
+   * fixed one-stripe step; cross-correlation is unreliable on the periodic
+   * ridge pattern and collapses/zig-zags the image. */
+  for (GSList *l = frames; l != NULL; l = l->next, idx++)
+    {
+      struct fpi_frame *f = l->data;
+
+      f->delta_x = 0;
+      f->delta_y = idx == 0 ? 0 : GOODIX55A2_STRIPE_HEIGHT;
+    }
+
   return fpi_assemble_frames (&context, frames);
 }

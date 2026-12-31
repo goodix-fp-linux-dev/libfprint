@@ -214,54 +214,59 @@ test_unpack_frame (void)
 static void
 test_swipe_assembly (void)
 {
-  enum { FRAME_COUNT = 4, DELTA_Y = 6 };
-  const guint source_height = GOODIX55A2_IMAGE_HEIGHT +
-                              (FRAME_COUNT - 1) * DELTA_Y;
-  g_autofree guint8 *source = g_new (guint8,
-                                     GOODIX55A2_IMAGE_WIDTH * source_height);
+  enum { STRIPE_COUNT = 13 };
   g_autoptr(FpImage) image = NULL;
   GSList *frames = NULL;
-  guint32 random = 0x55a227c6;
+  guint8 full[GOODIX55A2_IMAGE_PIXELS];
+  guint8 stripe_a[GOODIX55A2_STRIPE_PIXELS];
+  guint8 stripe_b[GOODIX55A2_STRIPE_PIXELS];
 
-  for (guint i = 0; i < GOODIX55A2_IMAGE_WIDTH * source_height; i++)
-    {
-      random = random * 1664525 + 1013904223;
-      source[i] = random >> 24;
-    }
+  /* crop maps the interior of a 176x54 frame into a 168x48 stripe */
+  memset (full, 0, sizeof (full));
+  for (guint y = 0; y < GOODIX55A2_STRIPE_HEIGHT; y++)
+    for (guint x = 0; x < GOODIX55A2_STRIPE_WIDTH; x++)
+      full[(y + GOODIX55A2_STRIPE_CROP_Y) * GOODIX55A2_IMAGE_WIDTH +
+           (x + GOODIX55A2_STRIPE_CROP_X)] = (guint8) (x + y);
 
-  for (guint frame_index = 0; frame_index < FRAME_COUNT; frame_index++)
+  goodix55a2_crop_stripe (full, stripe_a);
+  g_assert_cmpuint (stripe_a[0], ==, 0);
+  g_assert_cmpuint (stripe_a[1], ==, 1);
+  g_assert_cmpuint (stripe_a[GOODIX55A2_STRIPE_WIDTH], ==, 1);
+
+  /* contrast stretch must stay in range and not fail on a smooth stripe */
+  goodix55a2_stripe_contrast (stripe_a);
+
+  /* MAD is a mean per-pixel difference; identical -> 0, constant shift -> d */
+  memset (stripe_a, 100, sizeof (stripe_a));
+  memset (stripe_b, 100, sizeof (stripe_b));
+  g_assert_cmpuint (goodix55a2_stripe_mad (stripe_a, stripe_b), ==, 0);
+  memset (stripe_b, 200, sizeof (stripe_b));
+  g_assert_cmpuint (goodix55a2_stripe_mad (stripe_a, stripe_b), ==, 100);
+
+  for (guint i = 0; i < STRIPE_COUNT; i++)
     {
       struct fpi_frame *frame = g_malloc0 (sizeof (*frame) +
-                                           GOODIX55A2_IMAGE_PIXELS);
-
-      for (guint y = 0; y < GOODIX55A2_IMAGE_HEIGHT; y++)
-        memcpy (frame->data + y * GOODIX55A2_IMAGE_WIDTH,
-                source + (y + frame_index * DELTA_Y) *
-                  GOODIX55A2_IMAGE_WIDTH,
-                GOODIX55A2_IMAGE_WIDTH);
+                                           GOODIX55A2_STRIPE_PIXELS);
+      memset (frame->data, (guint8) (i * 7), GOODIX55A2_STRIPE_PIXELS);
       frames = g_slist_append (frames, frame);
     }
 
   image = goodix55a2_assemble_swipe (frames);
   g_assert_nonnull (image);
-  g_assert_cmpuint (image->width, ==, GOODIX55A2_ASSEMBLED_WIDTH);
-  /* The constant border rows are excluded from assembly, dropping one row
-   * at the very top and one at the very bottom of the reconstructed swipe. */
-  g_assert_cmpuint (image->height, ==, source_height);
-  for (GSList *item = frames->next; item; item = item->next)
+  g_assert_cmpuint (image->width, ==, GOODIX55A2_STRIPE_WIDTH);
+  /* edge-to-edge: 48 rows for the first stripe plus 48 for every further one */
+  g_assert_cmpuint (image->height, ==,
+                    GOODIX55A2_STRIPE_HEIGHT * STRIPE_COUNT);
+
+  guint idx = 0;
+  for (GSList *item = frames; item; item = item->next, idx++)
     {
       struct fpi_frame *frame = item->data;
 
-      g_assert_cmpint (ABS (frame->delta_x), ==, 0);
-      g_assert_cmpint (ABS (frame->delta_y), ==, DELTA_Y);
+      g_assert_cmpint (frame->delta_x, ==, 0);
+      g_assert_cmpint (frame->delta_y, ==,
+                       idx == 0 ? 0 : GOODIX55A2_STRIPE_HEIGHT);
     }
-
-  frames = g_slist_reverse (frames);
-  g_clear_object (&image);
-  image = goodix55a2_assemble_swipe (frames);
-  g_assert_nonnull (image);
-  g_assert_cmpuint (image->width, ==, GOODIX55A2_ASSEMBLED_WIDTH);
-  g_assert_cmpuint (image->height, ==, source_height);
 
   g_slist_free_full (frames, g_free);
 }

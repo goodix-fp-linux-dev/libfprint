@@ -44,9 +44,6 @@
 #define GOODIX55A2_FINGER_OFF_FRACTION 0.12
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
-#define GOODIX55A2_MIN_SWIPE_FRAMES 7
-#define GOODIX55A2_MAX_SWIPE_FRAMES 15
-#define GOODIX55A2_MIN_SWIPE_HEIGHT 176
 
 typedef struct
 {
@@ -116,6 +113,9 @@ struct _FpiDeviceGoodix55a2
   guint          finger_off_count;
   GSList        *swipe_frames;
   guint          swipe_frame_count;
+  guint          swipe_raw_count;
+  guint8         last_stripe[GOODIX55A2_STRIPE_PIXELS];
+  gboolean       have_last_stripe;
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
@@ -1429,15 +1429,35 @@ clear_swipe_frames (FpiDeviceGoodix55a2 *self)
   g_slist_free_full (self->swipe_frames, g_free);
   self->swipe_frames = NULL;
   self->swipe_frame_count = 0;
+  self->swipe_raw_count = 0;
+  self->have_last_stripe = FALSE;
 }
 
 static void
 append_swipe_frame (FpiDeviceGoodix55a2 *self)
 {
-  struct fpi_frame *frame = g_malloc0 (sizeof (*frame) +
-                                       GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint8 *full = g_malloc (GOODIX55A2_IMAGE_PIXELS);
+  struct fpi_frame *frame;
+  guint mad;
 
-  goodix55a2_normalize (self->corrected, frame->data);
+  goodix55a2_normalize (self->corrected, full);
+
+  frame = g_malloc0 (sizeof (*frame) + GOODIX55A2_STRIPE_PIXELS);
+  goodix55a2_crop_stripe (full, frame->data);
+  goodix55a2_stripe_contrast (frame->data);
+
+  /* Keep only stripes covering new finger area; near-duplicate frames from a
+   * slow swipe would otherwise stack as motion smear. */
+  mad = self->have_last_stripe ?
+        goodix55a2_stripe_mad (frame->data, self->last_stripe) : G_MAXUINT;
+  if (self->have_last_stripe && mad < GOODIX55A2_STRIPE_KEEP_MAD)
+    {
+      g_free (frame);
+      return;
+    }
+
+  memcpy (self->last_stripe, frame->data, GOODIX55A2_STRIPE_PIXELS);
+  self->have_last_stripe = TRUE;
   self->swipe_frames = g_slist_prepend (self->swipe_frames, frame);
   self->swipe_frame_count++;
 }
@@ -1476,17 +1496,17 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
   g_autoptr(FpImage) image = NULL;
   guint frame_count = self->swipe_frame_count;
 
-  if (frame_count >= GOODIX55A2_MIN_SWIPE_FRAMES)
+  if (frame_count >= GOODIX55A2_SWIPE_MIN_STRIPES)
     {
       self->swipe_frames = g_slist_reverse (self->swipe_frames);
       image = goodix55a2_assemble_swipe (self->swipe_frames);
     }
 
   clear_swipe_frames (self);
-  if (!image || image->height < GOODIX55A2_MIN_SWIPE_HEIGHT)
+  if (!image)
     {
-      fp_dbg ("GF3206 swipe is too short (%u frames, %u pixels)",
-              frame_count, image ? image->height : 0);
+      fp_dbg ("GF3206 swipe too short (%u distinct stripes; need %u)",
+              frame_count, GOODIX55A2_SWIPE_MIN_STRIPES);
       fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
                                    FP_DEVICE_RETRY_TOO_SHORT);
       return;
@@ -1584,7 +1604,10 @@ scan_run_state (FpiSsm *ssm,
 
             self->finger_off_count = absent ? self->finger_off_count + 1 : 0;
             if (!absent)
-              append_swipe_frame (self);
+              {
+                self->swipe_raw_count++;
+                append_swipe_frame (self);
+              }
 
             if (self->finger_off_count >= GOODIX55A2_FINGER_OFF_FRAMES)
               {
@@ -1596,7 +1619,8 @@ scan_run_state (FpiSsm *ssm,
                 return;
               }
 
-            if (self->swipe_frame_count >= GOODIX55A2_MAX_SWIPE_FRAMES)
+            if (self->swipe_frame_count >= GOODIX55A2_SWIPE_MAX_STRIPES ||
+                self->swipe_raw_count >= GOODIX55A2_SWIPE_MAX_FRAMES)
               {
                 /* Safety cap for an unusually long/slow swipe. Submit the
                  * assembled image and end this scan just like finger-off;
@@ -1987,7 +2011,7 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->temp_hot_seconds = -1;
   device_class->cancel = dev_cancel;
 
-  image_class->img_width = GOODIX55A2_ASSEMBLED_WIDTH;
+  image_class->img_width = GOODIX55A2_STRIPE_WIDTH;
   image_class->img_height = -1;
   /* The generic bozorth3 threshold of 40 is too high for the narrow 176x54
    * strips: measured genuine swipes peak at ~27-29 (best of the enrolled
