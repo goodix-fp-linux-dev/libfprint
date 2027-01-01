@@ -48,6 +48,14 @@ GoodixTlsSession *goodix_tls_session_new (const guint8 psk[GOODIX_TLS_SESSION_PS
                                           const char  *identity,
                                           GError     **error);
 
+/* Like goodix_tls_session_new but with a caller-chosen PSK cipher
+ * suite (e.g. "PSK-AES128-GCM-SHA256" for GDIX51C0, whose MCU uses
+ * GCM rather than the family CBC suite). */
+GoodixTlsSession *goodix_tls_session_new_with_cipher (const guint8 psk[GOODIX_TLS_SESSION_PSK_LEN],
+                                                      const char  *identity,
+                                                      const char  *cipher,
+                                                      GError     **error);
+
 /* Destroy the session and scrub the PSK. */
 void goodix_tls_session_free (GoodixTlsSession *session);
 

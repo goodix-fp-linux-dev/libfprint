@@ -54,13 +54,17 @@ psk_server_cb (SSL                *ssl,
 }
 
 GoodixTlsSession *
-goodix_tls_session_new (const guint8 psk[GOODIX_TLS_SESSION_PSK_LEN],
-                        const char  *identity,
-                        GError     **error)
+goodix_tls_session_new_with_cipher (const guint8 psk[GOODIX_TLS_SESSION_PSK_LEN],
+                                   const char  *identity,
+                                   const char  *cipher,
+                                   GError     **error)
 {
   GoodixTlsSession *session;
   BIO *rbio;
   BIO *wbio;
+
+  if (!cipher)
+    cipher = GOODIX_TLS_SESSION_CIPHER;
 
   g_return_val_if_fail (psk != NULL && identity != NULL, NULL);
 
@@ -75,7 +79,7 @@ goodix_tls_session_new (const guint8 psk[GOODIX_TLS_SESSION_PSK_LEN],
     goto failure;
   if (!SSL_CTX_set_min_proto_version (session->ctx, TLS1_2_VERSION) ||
       !SSL_CTX_set_max_proto_version (session->ctx, TLS1_2_VERSION) ||
-      !SSL_CTX_set_cipher_list (session->ctx, GOODIX_TLS_SESSION_CIPHER))
+      !SSL_CTX_set_cipher_list (session->ctx, cipher))
     goto failure;
   SSL_CTX_set_app_data (session->ctx, session);
   SSL_CTX_set_psk_server_callback (session->ctx, psk_server_cb);
@@ -100,6 +104,14 @@ failure:
   g_propagate_error (error, openssl_error ("Failed to initialize TLS session"));
   goodix_tls_session_free (session);
   return NULL;
+}
+
+GoodixTlsSession *
+goodix_tls_session_new (const guint8 psk[GOODIX_TLS_SESSION_PSK_LEN],
+                        const char  *identity,
+                        GError     **error)
+{
+  return goodix_tls_session_new_with_cipher (psk, identity, NULL, error);
 }
 
 void

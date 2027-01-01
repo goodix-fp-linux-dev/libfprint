@@ -193,6 +193,12 @@ if 'gxfp5130' in drivers
     ]
 endif
 
+if 'gdix51c0' in drivers
+    unit_tests += [
+        'gdix51c0',
+    ]
+endif
+
 if 'goodix511' in drivers
     unit_tests += [
         'goodix511',
@@ -271,6 +277,10 @@ foreach test_name: unit_tests
     endif
     if test_name == 'gxfp5130'
         test_extra_sources += '../libfprint/drivers/gxfp5130-profile.c'
+    endif
+    if test_name == 'gdix51c0'
+        test_extra_sources += '../libfprint/drivers/gdix51c0-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
     endif
     if test_name == 'goodix511'
         test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
