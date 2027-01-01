@@ -36,6 +36,11 @@ option('sigfm',
        type: 'feature',
        value: 'disabled')
 
+option('goodix5125-matcher',
+       description: 'Matcher for goodix5125 when SIGFM is disabled: "chicago" (shared ChicagoHS matcher, UNVALIDATED) or "nbis" (default)',
+       type: 'string',
+       value: 'nbis')
+
 option('goodix55a2-nn-gate',
        description: 'Enable the experimental scalar quality gate (goodix-tls-nngate) in goodix55a2; off by default, UNVALIDATED on hardware',
        type: 'boolean',

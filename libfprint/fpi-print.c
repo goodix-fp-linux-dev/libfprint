@@ -29,6 +29,9 @@
 #include "sigfm/sigfm.hpp"
 #endif /* HAVE_SIGFM */
 #include "fpi-compat.h"
+#ifdef HAVE_GOODIX_CHICAGO
+#include "drivers/goodix-chicago/goodix-chicago.h"
+#endif /* HAVE_GOODIX_CHICAGO */
 
 /**
  * SECTION: fpi-print
@@ -52,7 +55,8 @@ void
 fpi_print_add_print (FpPrint *print, FpPrint *add)
 {
   g_return_if_fail (print->type == FPI_PRINT_NBIS ||
-                    print->type == FPI_PRINT_SIGFM);
+                    print->type == FPI_PRINT_SIGFM ||
+                    print->type == FPI_PRINT_CHICAGO);
   g_return_if_fail (add->type == print->type);
   g_return_if_fail (add->prints->len > 0);
 
@@ -63,6 +67,16 @@ fpi_print_add_print (FpPrint *print, FpPrint *add)
                      (void *) sigfm_copy_info (add->prints->pdata[0]));
   else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  if (print->type == FPI_PRINT_CHICAGO)
+    {
+      GBytes *src = g_ptr_array_index (add->prints, 0);
+      g_ptr_array_add (print->prints,
+                       g_bytes_new (g_bytes_get_data (src, NULL),
+                                    g_bytes_get_size (src)));
+    }
+  else
+#endif /* HAVE_GOODIX_CHICAGO */
     g_ptr_array_add (print->prints,
                      g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
 }
@@ -85,16 +99,22 @@ fpi_print_set_type (FpPrint     *print,
   g_return_if_fail (print->type == FPI_PRINT_UNDEFINED);
 
   print->type = type;
-  if (print->type == FPI_PRINT_NBIS || print->type == FPI_PRINT_SIGFM)
+  if (print->type == FPI_PRINT_NBIS || print->type == FPI_PRINT_SIGFM ||
+      print->type == FPI_PRINT_CHICAGO)
     {
       g_assert_null (print->prints);
 #ifdef HAVE_SIGFM
       print->prints = g_ptr_array_new_with_free_func (
         print->type == FPI_PRINT_NBIS ? g_free :
+        print->type == FPI_PRINT_CHICAGO ? (void (*)(void *)) g_bytes_unref :
         (void (*)(void *)) sigfm_free_info);
+#elif defined(HAVE_GOODIX_CHICAGO)
+      print->prints = g_ptr_array_new_with_free_func (
+        print->type == FPI_PRINT_CHICAGO ? (void (*)(void *)) g_bytes_unref :
+        g_free);
 #else
       print->prints = g_ptr_array_new_with_free_func (g_free);
-#endif /* HAVE_SIGFM */
+#endif /* HAVE_GOODIX_CHICAGO */
     }
   g_object_notify (G_OBJECT (print), "fpi-type");
 }
@@ -180,7 +200,8 @@ fpi_print_add_from_image (FpPrint *print,
   struct fp_minutiae _minutiae;
   struct xyt_struct *xyt;
 
-  if ((print->type != FPI_PRINT_NBIS && print->type != FPI_PRINT_SIGFM) ||
+  if ((print->type != FPI_PRINT_NBIS && print->type != FPI_PRINT_SIGFM &&
+       print->type != FPI_PRINT_CHICAGO) ||
       !image)
     {
       g_set_error (error,
@@ -206,6 +227,34 @@ fpi_print_add_from_image (FpPrint *print,
       goto done;
     }
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  if (print->type == FPI_PRINT_CHICAGO)
+    {
+      GoodixChicagoProbe *probe = fp_image_get_chicago_probe (image);
+      GoodixChicagoEnrollment *gallery = NULL;
+      g_autoptr(GBytes) packed = NULL;
+      if (!probe)
+        {
+          g_set_error (error,
+                       G_IO_ERROR,
+                       G_IO_ERROR_INVALID_DATA,
+                       "No Chicago probe found in image or not yet extracted!");
+          return FALSE;
+        }
+      gallery = goodix_chicago_enrollment_new ();
+      if (!goodix_chicago_enroll_first (gallery, probe, error))
+        {
+          goodix_chicago_enrollment_free (gallery);
+          return FALSE;
+        }
+      packed = goodix_chicago_enrollment_pack (gallery, error);
+      goodix_chicago_enrollment_free (gallery);
+      if (!packed)
+        return FALSE;
+      g_ptr_array_add (print->prints, g_bytes_ref (packed));
+      goto done;
+    }
+#endif /* HAVE_GOODIX_CHICAGO */
 
   minutiae = fp_image_get_minutiae (image);
   if (!minutiae || minutiae->len == 0)
@@ -344,6 +393,66 @@ fpi_print_sigfm_match (FpPrint *template, FpPrint *print,
   return FPI_MATCH_FAIL;
 }
 #endif /* HAVE_SIGFM */
+
+#ifdef HAVE_GOODIX_CHICAGO
+/**
+ * fpi_print_chicago_match:
+ * @template: A #FpPrint containing one or more packed Chicago galleries
+ * @print: A newly scanned #FpPrint (exactly one probe view)
+ * @threshold: Unused; acceptance is the upstream type-24 scheduler's
+ *   positive-score rule (see goodix_chicago_match()).
+ * @error: Return location for error
+ *
+ * Match the newly scanned @print against each packed gallery in
+ * @template using the shared ChicagoHS matcher.
+ *
+ * Returns: Whether the prints match
+ */
+FpiMatchResult
+fpi_print_chicago_match (FpPrint *template, FpPrint *print,
+                         gint     threshold, GError **error)
+{
+  (void) threshold;
+  gint i;
+
+  if (template->type != FPI_PRINT_CHICAGO || print->type != FPI_PRINT_CHICAGO)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                         "It is only possible to match Chicago type print data");
+      return FPI_MATCH_ERROR;
+    }
+
+  if (print->prints->len != 1)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                         "New print contains more than one print!");
+      return FPI_MATCH_ERROR;
+    }
+
+  for (i = 0; i < template->prints->len; i++)
+    {
+      GBytes *gallery_bytes = g_ptr_array_index (template->prints, i);
+      const guint8 *data = g_bytes_get_data (gallery_bytes, NULL);
+      gsize size = g_bytes_get_size (gallery_bytes);
+      GoodixChicagoEnrollment *gallery = NULL;
+      GoodixChicagoProbe *probe = g_ptr_array_index (print->prints, 0);
+      gdouble score;
+
+      gallery = goodix_chicago_enrollment_unpack (data, size, error);
+      if (!gallery)
+        return FPI_MATCH_ERROR;
+      score = goodix_chicago_match (gallery, probe, error);
+      goodix_chicago_enrollment_free (gallery);
+      if (score < 0.0)
+        return FPI_MATCH_ERROR;
+      fp_dbg ("chicago score %f", score);
+      if (score >= GOODIX_CHICAGO_MATCH_THRESHOLD)
+        return FPI_MATCH_SUCCESS;
+    }
+
+  return FPI_MATCH_FAIL;
+}
+#endif /* HAVE_GOODIX_CHICAGO */
 
 /**
  * fpi_print_generate_user_id:

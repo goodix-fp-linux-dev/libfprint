@@ -174,6 +174,11 @@ if 'goodix5125' in drivers
     unit_tests += 'goodix5125'
 endif
 
+# The facade and backend are compiled into the private library
+# unconditionally; only the goodix5125 driver integration is gated
+# by -Dgoodix5125-matcher=chicago.
+unit_tests += 'goodix-chicago'
+
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',
@@ -321,6 +326,20 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix-chicago'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-bir.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-calibration.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-enrollment.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-feature.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-late-rejection-compat.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-late-rejection.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-preprocess.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-runtime.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-template.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-crc.c'
     endif
     if test_name == 'goodix581a'
         test_extra_sources += '../libfprint/drivers/goodix581a-profile.c'

@@ -17,6 +17,21 @@ libfprint_private_sources = [
     'fpi-ssm.c',
     'fpi-usb-transfer.c',
     'fpi-spi-transfer.c',
+    # Shared ChicagoHS matcher base (vendored from berkekbgz/libfprint-goodix-spi
+    # lib/goodix/chicago, chip 0x2504). Compiled always; the driver/print
+    # integration is gated by HAVE_GOODIX_CHICAGO. UNVALIDATED on hardware.
+    'drivers/goodix-chicago/goodix-chicago.c',
+    'drivers/goodix-chicago/goodix-chicago-bir.c',
+    'drivers/goodix-chicago/goodix-chicago-calibration.c',
+    'drivers/goodix-chicago/goodix-chicago-enrollment.c',
+    'drivers/goodix-chicago/goodix-chicago-feature.c',
+    'drivers/goodix-chicago/goodix-chicago-late-rejection-compat.c',
+    'drivers/goodix-chicago/goodix-chicago-late-rejection.c',
+    'drivers/goodix-chicago/goodix-chicago-match.c',
+    'drivers/goodix-chicago/goodix-chicago-preprocess.c',
+    'drivers/goodix-chicago/goodix-chicago-runtime.c',
+    'drivers/goodix-chicago/goodix-chicago-template.c',
+    'drivers/goodix-chicago/goodix-crc.c',
 ]
 
 libfprint_public_headers = [

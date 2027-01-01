@@ -42,8 +42,13 @@
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
 #include "fpi-device.h"
+#include "fpi-image.h"
 #include "fpi-log.h"
 #include "fp-image-device-private.h"
+
+#ifdef HAVE_GOODIX_CHICAGO
+#include "goodix-chicago/goodix-chicago.h"
+#endif /* HAVE_GOODIX_CHICAGO */
 
 #include <string.h>
 
@@ -83,6 +88,12 @@ struct _FpiDeviceGoodix5125
 
   GoodixTlsSession *tls_session;
   guint8 tls_psk[GOODIX5125_PSK_LEN];
+
+#ifdef HAVE_GOODIX_CHICAGO
+  /* ChicagoHS preprocessing state, built lazily from the first
+   * no-finger frame (the driver's ImageBase). UNVALIDATED. */
+  GoodixChicagoPreprocessor *chicago_preprocessor;
+#endif /* HAVE_GOODIX_CHICAGO */
 
 
   guint16 last_frame[GOODIX5125_FRAME_SIZE];
@@ -875,6 +886,10 @@ dev_close (FpImageDevice *device)
   FpiDeviceGoodix5125 *self = FPI_DEVICE_GOODIX5125 (device);
 
   g_clear_pointer (&self->tls_session, goodix_tls_session_free);
+#ifdef HAVE_GOODIX_CHICAGO
+  g_clear_pointer (&self->chicago_preprocessor,
+                   goodix_chicago_preprocessor_free);
+#endif /* HAVE_GOODIX_CHICAGO */
   explicit_bzero (self->tls_psk, sizeof (self->tls_psk));
   g_clear_object (&self->io_cancellable);
   g_byte_array_set_size (self->rx_buffer, 0);
@@ -1010,6 +1025,41 @@ start_capture (FpiSsm *parent)
 
 /* ---- image pipeline: ported from goodix5xx.c / goodix5125.c ---- */
 
+#ifdef HAVE_GOODIX_CHICAGO
+/* Extract a ChicagoHS probe from the raw 12-bit frame. The first
+ * (finger-off) frame seeds the preprocessor as ImageBase; poor
+ * captures are reported to the caller via @error and the image is
+ * dropped, matching the SIGFM/NBIS "retry" behaviour. */
+static gboolean
+chicago_extract_probe (FpiDeviceGoodix5125 *self,
+                       FpImage             *img,
+                       GError              **error)
+{
+  g_autoptr(GError) local_error = NULL;
+  GoodixChicagoProbe *probe = NULL;
+
+  if (!self->chicago_preprocessor)
+    {
+      self->chicago_preprocessor =
+        goodix_chicago_new_preprocessor (self->last_frame, &local_error);
+      if (!self->chicago_preprocessor)
+        {
+          g_propagate_error (error, g_steal_pointer (&local_error));
+          return FALSE;
+        }
+    }
+  probe = goodix_chicago_prepare_probe (self->chicago_preprocessor,
+                                        self->last_frame, &local_error);
+  if (!probe)
+    {
+      g_propagate_error (error, g_steal_pointer (&local_error));
+      return FALSE;
+    }
+  fp_image_set_chicago_probe (img, probe);
+  return TRUE;
+}
+#endif /* HAVE_GOODIX_CHICAGO */
+
 static FpImage *
 process_frame (FpiDeviceGoodix5125 *self)
 {
@@ -1017,6 +1067,18 @@ process_frame (FpiDeviceGoodix5125 *self)
   goodix_tls_image_normalize_u16 (self->last_frame, GOODIX5125_WIDTH,
                                   GOODIX5125_HEIGHT, 0, img->data);
   img->flags |= FPI_IMAGE_COLORS_INVERTED;
+#ifdef HAVE_GOODIX_CHICAGO
+  {
+    GError *error = NULL;
+    if (!chicago_extract_probe (self, img, &error))
+      {
+        g_warning ("5125 Chicago extraction failed: %s", error->message);
+        g_error_free (error);
+        g_object_unref (img);
+        return NULL;
+      }
+  }
+#endif /* HAVE_GOODIX_CHICAGO */
   return img;
 }
 
@@ -1049,7 +1111,11 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       {
         FpImage *img = process_frame (self);
         fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
-        fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+        if (img)
+          fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+        else
+          fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                       FP_DEVICE_RETRY_GENERAL);
         fpi_ssm_mark_completed (ssm);
       }
       break;
@@ -1143,13 +1209,19 @@ fpi_device_goodix5125_class_init (FpiDeviceGoodix5125Class *klass)
   device_class->full_name = "Goodix 27c6:5125";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef HAVE_GOODIX_CHICAGO
+  device_class->nr_enroll_stages = GOODIX5125_ENROLL_STAGES_CHICAGO;
+#else
   device_class->nr_enroll_stages = GOODIX5125_ENROLL_STAGES;
+#endif /* HAVE_GOODIX_CHICAGO */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = 24;
 #ifdef HAVE_SIGFM
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#elif defined(HAVE_GOODIX_CHICAGO)
+  image_class->algorithm = FPI_PRINT_CHICAGO;
+#endif /* HAVE_GOODIX_CHICAGO */
   image_class->img_width = GOODIX5125_WIDTH;
   image_class->img_height = GOODIX5125_HEIGHT;
 

@@ -22,6 +22,9 @@
 
 #include "fpi-compat.h"
 #include "fpi-image.h"
+#ifdef HAVE_GOODIX_CHICAGO
+#include "drivers/goodix-chicago/goodix-chicago.h"
+#endif /* HAVE_GOODIX_CHICAGO */
 #include "fpi-log.h"
 
 #include <config.h>
@@ -67,6 +70,9 @@ fp_image_finalize (GObject *object)
 #ifdef HAVE_SIGFM
   g_clear_pointer (&self->sigfm_info, sigfm_free_info);
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  g_clear_pointer (&self->chicago_probe, goodix_chicago_probe_free);
+#endif /* HAVE_GOODIX_CHICAGO */
 
   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
 }
@@ -530,7 +536,28 @@ fp_image_get_sigfm_info (FpImage *self)
 {
   return self->sigfm_info;
 }
+#endif /* HAVE_SIGFM */
 
+#ifdef HAVE_GOODIX_CHICAGO
+/* ChicagoHS: extraction runs synchronously in the driver's capture
+ * path (the raw 12-bit frame is only available there), so the image
+ * carries the prepared probe rather than a packed template. */
+void
+fp_image_set_chicago_probe (FpImage             *self,
+                            GoodixChicagoProbe *probe)
+{
+  g_clear_pointer (&self->chicago_probe, goodix_chicago_probe_free);
+  self->chicago_probe = probe;
+}
+
+GoodixChicagoProbe *
+fp_image_get_chicago_probe (FpImage *self)
+{
+  return self->chicago_probe;
+}
+#endif /* HAVE_GOODIX_CHICAGO */
+
+#ifdef HAVE_SIGFM
 void
 fp_image_extract_sigfm_info (FpImage *self, GCancellable *cancellable,
                              GAsyncReadyCallback callback, gpointer user_data)

@@ -74,6 +74,9 @@ struct _FpImage
 #ifdef HAVE_SIGFM
   SigfmImgInfo *sigfm_info;
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  struct _GoodixChicagoProbe *chicago_probe;
+#endif /* HAVE_GOODIX_CHICAGO */
   guint      ref_count;
 };
 
@@ -93,3 +96,12 @@ FpImage *fpi_image_resize (FpImage *orig,
 typedef struct SigfmImgInfo SigfmImgInfo;
 SigfmImgInfo * fp_image_get_sigfm_info (FpImage *self);
 #endif /* HAVE_SIGFM */
+
+#ifdef HAVE_GOODIX_CHICAGO
+/* Prepared ChicagoHS probe for this image, set synchronously by the
+ * driver from its raw 12-bit frame. Opaque; see goodix-chicago.h. */
+typedef struct _GoodixChicagoProbe GoodixChicagoProbe;
+void fp_image_set_chicago_probe (FpImage             *self,
+                                GoodixChicagoProbe *probe);
+GoodixChicagoProbe *fp_image_get_chicago_probe (FpImage *self);
+#endif /* HAVE_GOODIX_CHICAGO */

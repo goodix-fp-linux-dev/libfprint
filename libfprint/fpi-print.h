@@ -13,12 +13,14 @@ G_BEGIN_DECLS
  * @FPI_PRINT_RAW: A raw print where the data is directly compared
  * @FPI_PRINT_NBIS: NBIS minutiae comparison
  * @FPI_PRINT_SIGFM: SIGFM minutiae comparison
+ * @FPI_PRINT_CHICAGO: ChicagoHS minutiae comparison
  */
 typedef enum {
   FPI_PRINT_UNDEFINED = 0,
   FPI_PRINT_RAW,
   FPI_PRINT_NBIS,
   FPI_PRINT_SIGFM,
+  FPI_PRINT_CHICAGO,
 } FpiPrintType;
 
 /**
@@ -56,6 +58,13 @@ FpiMatchResult fpi_print_sigfm_match (FpPrint *template,
                                       gint     bz3_threshold,
                                       GError **error);
 #endif /* HAVE_SIGFM */
+
+#ifdef HAVE_GOODIX_CHICAGO
+FpiMatchResult fpi_print_chicago_match (FpPrint *template,
+                                      FpPrint *print,
+                                      gint     threshold,
+                                      GError **error);
+#endif /* HAVE_GOODIX_CHICAGO */
 
 /* Helpers to encode metadata into user ID strings. */
 gchar *  fpi_print_generate_user_id (FpPrint *print);

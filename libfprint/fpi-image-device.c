@@ -247,6 +247,13 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   priv = fp_image_device_get_instance_private (FP_IMAGE_DEVICE (device));
   priv->minutiae_scan_active = FALSE;
 
+#ifdef HAVE_GOODIX_CHICAGO
+  if (priv->algorithm == FPI_PRINT_CHICAGO)
+    {
+      /* No async extraction ran for Chicago; skip the finish call. */
+      goto chicago_done;
+    }
+#endif /* HAVE_GOODIX_CHICAGO */
   if (!fp_image_detect_minutiae_finish (image, res, &error))
     {
       /* Cancel operation . */
@@ -264,6 +271,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Minutiae detection failed, please retry");
     }
 
+chicago_done:
   action = fpi_device_get_current_action (device);
 
   if (action == FPI_DEVICE_ACTION_CAPTURE)
@@ -329,6 +337,11 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
             result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+          if (priv->algorithm == FPI_PRINT_CHICAGO)
+            result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_CHICAGO */
             result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
         }
       else
@@ -356,6 +369,11 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
             match_result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+          if (priv->algorithm == FPI_PRINT_CHICAGO)
+            match_result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_CHICAGO */
             match_result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
 
           if (match_result == FPI_MATCH_SUCCESS)
@@ -519,6 +537,16 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
     }
   else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  if (priv->algorithm == FPI_PRINT_CHICAGO)
+    {
+      /* Chicago extraction already ran synchronously in the driver's
+       * capture path (raw 12-bit frame); no async extraction here. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image),
+                                          NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_CHICAGO */
     {
       /* XXX: We also detect minutiae in capture mode, we solely do this
        *      to normalize the image which will happen as a by-product. */

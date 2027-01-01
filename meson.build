@@ -199,6 +199,13 @@ if get_option('sigfm').enabled() and 'sigfm' not in driver_helpers
     driver_helpers += 'sigfm'
 endif
 
+# Shared ChicagoHS matcher (goodix5125 opt-in). SIGFM still wins when
+# -Dsigfm=enabled; the flag only takes effect when SIGFM is off.
+if 'goodix5125' in drivers and get_option('goodix5125-matcher') == 'chicago' \
+        and not get_option('sigfm').enabled()
+    libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
+endif
+
 
 if drivers.length() == 0 or drivers[0] == ''
     error('Cannot build libfprint without drivers, please specify a valid value for the drivers option')
