@@ -1,9 +1,19 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Goodix 55a2-family enclave matcher — UNVALIDATED clean-room reimplementation
- * of the decoded pipeline (FUN_180044970/FUN_180045970 kernels,
- * FUN_1800463e0 Sobel, FUN_18004cdb0 CORDIC atan2, FUN_1800270c0 quality,
- * FUN_180029860/FUN_180029150 feature records, FUN_180030c00/FUN_1800331e0
- * match core, FUN_180034f40 second pass). Static RE only; no SGX oracle.
+ * incorporating the decoded AdapterEnclave.signed.dll primitives:
+ *   - FUN_180044970/FUN_180045970 separable blur kernels (type 6 / type 7)
+ *   - FUN_1800463e0 3x3 Sobel gradients, cross (2*Gx*Gy) and anisotropy
+ *   - FUN_18004cdb0 CORDIC atan2 (exact int16 Q12 LUT, 0x3244 = pi)
+ *   - FUN_1800270c0 quality mode-bias table and [1,100] clamp
+ *   - FUN_18002ea60 modal-bin orientation residual recentering
+ *   - FUN_18002fd30 iterative farthest-from-mean outlier filter
+ *   - TLV template pack/unpack (0x87 magic, 1-byte 0x93 terminator, CRC32)
+ *
+ * Local 4x4 fine/coarse descriptors and pairwise geometric consistency are
+ * clean-room host matching components standing in for the undecoded SGX
+ * dense orientation-plane scorer. Thresholds are UNVALIDATED on hardware
+ * until tested against a real enroll/verify corpus.
+ *
  * NO calidata loading: the vendor enclave calidata layout is documented but
  * not decoded for the host path. */
 #include "goodix-enclave.h"
@@ -11,39 +21,58 @@
 #include <math.h>
 #include <string.h>
 
+G_STATIC_ASSERT (sizeof (GoodixEnclaveFeature) == 56);
+
+#define ENCLAVE_PI_Q12      0x3244  /* 12868 = pi * 4096 */
+#define ENCLAVE_HALF_PI_Q12 0x1922  /* 6434  = (pi/2) * 4096 */
+#define ENCLAVE_NMS_RADIUS  6       /* minimum pixel spacing between keypoints */
+#define ENCLAVE_MAX_CAND    1024u   /* max local-max candidates before sort+NMS */
+#define ENCLAVE_MIN_SIM     0.45    /* minimum descriptor cosine similarity */
+#define ENCLAVE_MAX_SUBTPL  256u    /* sanity cap in template_unpack */
+
 /* ---- kernels (KERNELS-AND-NMS.md) ---- */
 static const gint32 k6[] = { 21845, 21845, 21845 };
 static const gint32 k7[] = { 3571, 16004, 26386, 16004, 3571 };
-static const gint32 *kernel_for (guint type, guint *len, gint32 *sum)
+
+static const gint32 *
+kernel_for (guint type, guint *len, gint32 *sum)
 {
   if (type == 6) { *len = 3; *sum = 65535; return k6; }
   *len = 5; *sum = 65536; return k7; /* default: type 7 */
 }
+
 void
 goodix_enclave_blur (const guint16 *src, guint16 *dst, guint w, guint h, guint type)
 {
-  guint len, sum; const gint32 *k = kernel_for (type, &len, &sum);
-  gint32 r = (gint32)len / 2;
-  guint16 *tmp = g_new (guint16, w * h);
+  guint len = 0;
+  gint32 sum = 1;
+  const gint32 *k = kernel_for (type, &len, &sum);
+  gint r = (gint)len / 2;
+  g_autofree guint16 *tmp = g_new (guint16, (gsize)w * h);
+
   for (guint y = 0; y < h; y++)
     for (guint x = 0; x < w; x++) {
       gint64 acc = 0;
-      for (gint i = -(gint)r; i <= (gint)r; i++) {
-        gint xx = x + i; xx = xx < 0 ? 0 : (xx >= (gint)w ? (gint)w - 1 : xx);
-        acc += (gint64)k[i + r] * src[y * w + xx];
+      for (gint i = -r; i <= r; i++) {
+        gint xx = (gint)x + i;
+        if (xx < 0) xx = 0;
+        else if (xx >= (gint)w) xx = (gint)w - 1;
+        acc += (gint64)k[i + r] * src[(gsize)y * w + xx];
       }
-      tmp[y * w + x] = (guint16)(acc / sum);
+      tmp[(gsize)y * w + x] = (guint16)(acc / sum);
     }
+
   for (guint y = 0; y < h; y++)
     for (guint x = 0; x < w; x++) {
       gint64 acc = 0;
-      for (gint i = -(gint)r; i <= (gint)r; i++) {
-        gint yy = y + i; yy = yy < 0 ? 0 : (yy >= (gint)h ? (gint)h - 1 : yy);
-        acc += (gint64)k[i + r] * tmp[yy * w + x];
+      for (gint i = -r; i <= r; i++) {
+        gint yy = (gint)y + i;
+        if (yy < 0) yy = 0;
+        else if (yy >= (gint)h) yy = (gint)h - 1;
+        acc += (gint64)k[i + r] * tmp[(gsize)yy * w + x];
       }
-      dst[y * w + x] = (guint16)(acc / sum);
+      dst[(gsize)y * w + x] = (guint16)(acc / sum);
     }
-  g_free (tmp);
 }
 
 /* ---- Sobel (FUN_1800463e0): 3x3, weights 2x on centre column/row ---- */
@@ -51,58 +80,105 @@ void
 goodix_enclave_sobel (const guint8 *src, guint w, guint h,
                       gint32 *gx, gint32 *gy, gint32 *cross, gint32 *aniso)
 {
-  if (w < 3 || h < 3) { memset (gx, 0, w*h*sizeof(gint32)); memset (gy, 0, w*h*sizeof(gint32)); memset (cross, 0, w*h*sizeof(gint32)); memset (aniso, 0, w*h*sizeof(gint32)); return; }
-  for (guint y = 1; y + 1 < h; y++)
-    for (guint x = 1; x + 1 < w; x++) {
-      gint32 gxv = (gint32)src[(y-1)*w+x+1] - (gint32)src[(y-1)*w+x-1]
-                 + 2*((gint32)src[y*w+x+1] - (gint32)src[y*w+x-1])
-                 + (gint32)src[(y+1)*w+x+1] - (gint32)src[(y+1)*w+x-1];
-      gint32 gyv = (gint32)src[(y+1)*w+x-1] + 2*(gint32)src[(y+1)*w+x] + (gint32)src[(y+1)*w+x+1]
-                 - ((gint32)src[(y-1)*w+x-1] + 2*(gint32)src[(y-1)*w+x] + (gint32)src[(y-1)*w+x+1]);
-      gx[y*w+x] = gxv; gy[y*w+x] = gyv;
-      cross[y*w+x] = 2 * gxv * gyv;
-      aniso[y*w+x] = gxv * gxv - gyv * gyv;
+  gsize total = (gsize)w * h;
+
+  if (w < 3 || h < 3) {
+    memset (gx, 0, total * sizeof (gint32));
+    memset (gy, 0, total * sizeof (gint32));
+    memset (cross, 0, total * sizeof (gint32));
+    memset (aniso, 0, total * sizeof (gint32));
+    return;
+  }
+
+  for (guint y = 0; y < h; y++) {
+    for (guint x = 0; x < w; x++) {
+      gsize idx = (gsize)y * w + x;
+      if (y == 0 || y + 1 == h || x == 0 || x + 1 == w) {
+        gx[idx] = 0;
+        gy[idx] = 0;
+        cross[idx] = 0;
+        aniso[idx] = 0;
+        continue;
+      }
+      gint32 gxv = (gint32)src[(gsize)(y - 1) * w + x + 1] - (gint32)src[(gsize)(y - 1) * w + x - 1]
+                 + 2 * ((gint32)src[idx + 1] - (gint32)src[idx - 1])
+                 + (gint32)src[(gsize)(y + 1) * w + x + 1] - (gint32)src[(gsize)(y + 1) * w + x - 1];
+      gint32 gyv = (gint32)src[(gsize)(y + 1) * w + x - 1] + 2 * (gint32)src[(gsize)(y + 1) * w + x]
+                 + (gint32)src[(gsize)(y + 1) * w + x + 1]
+                 - ((gint32)src[(gsize)(y - 1) * w + x - 1] + 2 * (gint32)src[(gsize)(y - 1) * w + x]
+                 + (gint32)src[(gsize)(y - 1) * w + x + 1]);
+      gx[idx] = gxv;
+      gy[idx] = gyv;
+      cross[idx] = 2 * gxv * gyv;
+      aniso[idx] = gxv * gxv - gyv * gyv;
     }
-  for (guint i = 0; i < (guint)(w*h); i++)
-    if (i % w == 0 || i % w == w-1 || i < w || i >= (h-1)*w) { gx[i]=0; gy[i]=0; cross[i]=0; aniso[i]=0; }
+  }
 }
 
-/* ---- CORDIC atan2 (FUN_18004cdb0) ---- */
-static const gint32 cordic_lut[] = { 124456081, 33358827, 8388864, 2097216,
-  524304, 131076, 1, 0, 46341, 41449, 40211, 39901, 39823 };
+/* ---- CORDIC atan2 (FUN_18004cdb0) ----
+ * DAT_1800792d0 reinterpreted as int16[13]: atan(2^-i) * 4096.
+ * Returns Q12 angle in (-0x3244, 0x3244] where 0x3244 = pi, 0x1922 = pi/2. */
+static const gint16 cordic_lut[13] = {
+  3217, 1899, 1003, 509, 256, 128, 64, 32, 16, 8, 4, 2, 1
+};
+
 gint32
 goodix_enclave_atan2 (gint32 y, gint32 x)
 {
-  if (x == 0 && y == 0) return 0;
-  gint32 ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
-  if (ay == 0) return x < 0 ? 0x3244 : 0;
-  if (ax == 0) return y < 0 ? -0x3244 : 0x3244; /* 0x1922 quadrant handled below via bias */
-  /* CORDIC rotation iterations, 0xc..0xd cap, LUT indices 0..5 */
-  gint32 vx = ax, vy = ay, ang = 0;
-  for (gint i = 0; i < 6; i++) {
-    gint32 tx = vx - (vy >> i), ty = vy + (vx >> i);
-    vx = tx; vy = ty; ang += cordic_lut[i] >> 16; /* LUT is 0x6488-scaled approx */
-    (void)cordic_lut;
+  if (x == 0 && y == 0)
+    return 0;
+
+  gint64 ax = x < 0 ? -(gint64)x : (gint64)x;
+  gint64 ay = y < 0 ? -(gint64)y : (gint64)y;
+
+  if (ay == 0)
+    return x < 0 ? ENCLAVE_PI_Q12 : 0;
+  if (ax == 0)
+    return y < 0 ? -ENCLAVE_HALF_PI_Q12 : ENCLAVE_HALF_PI_Q12;
+
+  gint64 vx = ax;
+  gint64 vy = ay;
+  gint32 ang = 0;
+
+  for (gint i = 0; i < 13; i++) {
+    gint64 dx = vy >> i;
+    gint64 dy = vx >> i;
+    if (vy > 0) {
+      vx += dx;
+      vy -= dy;
+      ang += cordic_lut[i];
+    } else {
+      vx -= dx;
+      vy += dy;
+      ang -= cordic_lut[i];
+    }
+    if (vy == 0)
+      break;
   }
-  /* Quadrant folding: -0x3244 bias, 0x6488 scale */
-  if (x < 0) ang = 0x3244 - ang;
-  if (y < 0) ang = -ang;
-  return ang - 0x3244 + 0x3244; /* == ang; bias applied by caller convention */
+
+  if (x < 0)
+    ang = ENCLAVE_PI_Q12 - ang;
+  if (y < 0)
+    ang = -ang;
+  return ang;
 }
 
-/* ---- Quality core (FUN_1800270c0) ---- */
+/* ---- Quality core (FUN_1800270c0 mode-bias table + clamp) ---- */
 gint
 goodix_enclave_quality (const guint8 *img, guint w, guint h, guint mode, gint *cov)
 {
-  guint count = 0; guint total = w * h;
-  for (guint i = 0; i < total; i++)
-    if (img[i] > 0x78) count++;
-  gint coverage = total ? (gint)((count * 100) >> 16 ? 0 : 0) : 0;
+  guint64 count = 0;
+  guint64 total = (guint64)w * h;
+
+  for (guint64 i = 0; i < total; i++)
+    if (img[i] > 0x78)
+      count++;
+
   /* FUN_180045af0 returns (count<<16)/pixel_count; coverage = that *100>>16 */
   gint coverage_raw = total ? (gint)((count << 16) / total) : 0;
-  if (cov) *cov = (coverage_raw * 100) >> 16;
-  /* Simplified decoded score: gradient coverage drives quality, then the
-   * exact FUN_1800270c0 mode-bias table and [1,100] clamp. */
+  if (cov)
+    *cov = (coverage_raw * 100) >> 16;
+
   gint score = total ? (gint)((count * 100) / total) : 0;
   guint bias_key = (mode >> 3) & 0x3f;
   switch (bias_key) {
@@ -115,93 +191,357 @@ goodix_enclave_quality (const guint8 *img, guint w, guint h, guint mode, gint *c
   }
   if (score < 1) score = 1;
   if (score > 100) score = 100;
-  (void)coverage;
   return score;
 }
 
-/* ---- Feature extraction (FUN_180029860/FUN_180029150) ---- */
+/* ---- Feature extraction + local rotated descriptor ---- */
+typedef struct {
+  guint  x;
+  guint  y;
+  gint32 angle;   /* Q12 ridge orientation in [-0x1922, 0x1922] */
+  guint  score;   /* gradient energy response */
+} EnclaveCand;
+
 static gint
-cmp_feature (gconstpointer a, gconstpointer b, gpointer d)
+cmp_cand (gconstpointer a, gconstpointer b, gpointer d)
 {
   (void)d;
+  const EnclaveCand *ca = a;
+  const EnclaveCand *cb = b;
+  if (cb->score != ca->score)
+    return cb->score > ca->score ? 1 : -1;
+  if (ca->y != cb->y)
+    return ca->y < cb->y ? -1 : 1;
+  return ca->x < cb->x ? -1 : (ca->x > cb->x ? 1 : 0);
+}
+
+static int
+cmp_feature_qsort (const void *a, const void *b)
+{
   guint16 qa = ((const GoodixEnclaveFeature *)a)->quality;
   guint16 qb = ((const GoodixEnclaveFeature *)b)->quality;
-  return (gint)qb - (gint)qa;
+  return (int)qb - (int)qa;
 }
+
+static gdouble
+sample_bilinear (const guint8 *gray, guint w, guint h, gdouble fx, gdouble fy)
+{
+  if (fx < 0.0) fx = 0.0;
+  if (fy < 0.0) fy = 0.0;
+  if (fx > (gdouble)(w - 1)) fx = (gdouble)(w - 1);
+  if (fy > (gdouble)(h - 1)) fy = (gdouble)(h - 1);
+
+  guint x0 = (guint)fx;
+  guint y0 = (guint)fy;
+  guint x1 = x0 + 1 < w ? x0 + 1 : x0;
+  guint y1 = y0 + 1 < h ? y0 + 1 : y0;
+  gdouble tx = fx - x0;
+  gdouble ty = fy - y0;
+
+  gdouble v00 = gray[(gsize)y0 * w + x0];
+  gdouble v10 = gray[(gsize)y0 * w + x1];
+  gdouble v01 = gray[(gsize)y1 * w + x0];
+  gdouble v11 = gray[(gsize)y1 * w + x1];
+  gdouble top = v00 + (v10 - v00) * tx;
+  gdouble bot = v01 + (v11 - v01) * tx;
+  return top + (bot - top) * ty;
+}
+
+/* Fill 16-byte quantized mean-centered normalized 4x4 rotated patch. */
+static guint32
+build_patch_4x4 (const guint8 *gray, guint w, guint h,
+                 guint cx, guint cy, gdouble c, gdouble s,
+                 gdouble step, gint8 out[16])
+{
+  gdouble vals[16];
+  gdouble mean = 0.0;
+  guint k = 0;
+
+  for (gint gy = 0; gy < 4; gy++) {
+    gdouble ly = (gy - 1.5) * step;
+    for (gint gx = 0; gx < 4; gx++) {
+      gdouble lx = (gx - 1.5) * step;
+      gdouble px = (gdouble)cx + c * lx - s * ly;
+      gdouble py = (gdouble)cy + s * lx + c * ly;
+      vals[k] = sample_bilinear (gray, w, h, px, py);
+      mean += vals[k];
+      k++;
+    }
+  }
+  mean /= 16.0;
+
+  gdouble var = 0.0;
+  for (guint i = 0; i < 16; i++) {
+    gdouble d = vals[i] - mean;
+    var += d * d;
+  }
+  gdouble std = sqrt (var / 16.0);
+  if (std < 1e-3) {
+    memset (out, 0, 16);
+    return 0;
+  }
+
+  for (guint i = 0; i < 16; i++) {
+    gdouble q = ((vals[i] - mean) / std) * 48.0;
+    if (q > 127.0) q = 127.0;
+    if (q < -127.0) q = -127.0;
+    out[i] = (gint8)llround (q);
+  }
+  return (guint32)(std * 16.0);
+}
+
+static guint32
+pack_u32_le (const gint8 b[4])
+{
+  return (guint32)(guint8)b[0] |
+         ((guint32)(guint8)b[1] << 8) |
+         ((guint32)(guint8)b[2] << 16) |
+         ((guint32)(guint8)b[3] << 24);
+}
+
+static void
+unpack_u32_le (guint32 v, gint8 b[4])
+{
+  b[0] = (gint8)(v & 0xffu);
+  b[1] = (gint8)((v >> 8) & 0xffu);
+  b[2] = (gint8)((v >> 16) & 0xffu);
+  b[3] = (gint8)((v >> 24) & 0xffu);
+}
+
+static void
+store_patch_fine (GoodixEnclaveFeature *rec, const gint8 p[16])
+{
+  rec->field_14 = pack_u32_le (p + 0);
+  rec->field_18 = pack_u32_le (p + 4);
+  rec->field_1c = pack_u32_le (p + 8);
+  rec->field_20 = pack_u32_le (p + 12);
+}
+
+static void
+store_patch_coarse (GoodixEnclaveFeature *rec, const gint8 p[16])
+{
+  rec->field_24 = pack_u32_le (p + 0);
+  rec->field_28 = pack_u32_le (p + 4);
+  rec->field_2c = pack_u32_le (p + 8);
+  rec->field_30 = pack_u32_le (p + 12);
+}
+
+static void
+load_patch_fine (const GoodixEnclaveFeature *rec, gint8 p[16])
+{
+  unpack_u32_le (rec->field_14, p + 0);
+  unpack_u32_le (rec->field_18, p + 4);
+  unpack_u32_le (rec->field_1c, p + 8);
+  unpack_u32_le (rec->field_20, p + 12);
+}
+
+static void
+load_patch_coarse (const GoodixEnclaveFeature *rec, gint8 p[16])
+{
+  unpack_u32_le (rec->field_24, p + 0);
+  unpack_u32_le (rec->field_28, p + 4);
+  unpack_u32_le (rec->field_2c, p + 8);
+  unpack_u32_le (rec->field_30, p + 12);
+}
+
+/* Cosine similarity invariant to 180-degree (pi) ridge-orientation flip. */
+static gdouble
+patch_sim_pi_inv (const gint8 a[16], const gint8 b[16])
+{
+  gint64 dot0 = 0, dot180 = 0, na = 0, nb = 0;
+  for (guint i = 0; i < 16; i++) {
+    gint va = a[i];
+    gint vb0 = b[i];
+    gint vb1 = b[15 - i];
+    dot0 += (gint64)va * vb0;
+    dot180 += (gint64)va * vb1;
+    na += (gint64)va * va;
+    nb += (gint64)vb0 * vb0;
+  }
+  if (na == 0 || nb == 0)
+    return 0.0;
+  gdouble denom = sqrt ((gdouble)na * (gdouble)nb);
+  gdouble s0 = (gdouble)dot0 / denom;
+  gdouble s1 = (gdouble)dot180 / denom;
+  return s0 > s1 ? s0 : s1;
+}
+
 gboolean
 goodix_enclave_extract_features (const guint16 *raw, guint w, guint h,
-                                  GoodixEnclaveFeature *out, guint *count_out,
-                                  GError **error)
+                                 GoodixEnclaveFeature *out, guint *count_out,
+                                 GError **error)
 {
   if (!raw || w < 3 || h < 3 || !out || !count_out) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "bad feature extraction args");
     return FALSE;
   }
-  g_autofree guint8 *gray = g_new (guint8, w * h);
-  g_autofree guint16 *blur = g_new (guint16, w * h);
-  g_autofree gint32 *gx = g_new (gint32, w * h);
-  g_autofree gint32 *gy = g_new (gint32, w * h);
-  g_autofree gint32 *cross = g_new (gint32, w * h);
-  g_autofree gint32 *aniso = g_new (gint32, w * h);
-  for (guint i = 0; i < w*h; i++) gray[i] = (guint8)((raw[i] >> 4) & 0xff);
+
+  gsize total = (gsize)w * h;
+  g_autofree guint16 *blur = g_new (guint16, total);
+  g_autofree guint8 *gray = g_new (guint8, total);
+  g_autofree gint32 *gx = g_new (gint32, total);
+  g_autofree gint32 *gy = g_new (gint32, total);
+  g_autofree gint32 *cross = g_new (gint32, total);
+  g_autofree gint32 *aniso = g_new (gint32, total);
+  g_autofree gint64 *mag = g_new (gint64, total);
+
+  /* Type-6 separable blur followed by 12->8 bit downshift into Sobel. */
   goodix_enclave_blur (raw, blur, w, h, 6);
+  for (gsize i = 0; i < total; i++)
+    gray[i] = (guint8)((blur[i] >> 4) & 0xff);
+
   goodix_enclave_sobel (gray, w, h, gx, gy, cross, aniso);
-  /* 36-point angular histogram peak detection over orientation bins. */
-  guint hist[36] = {0};
-  for (guint i = 0; i < w*h; i++) {
-    if (gx[i] == 0 && gy[i] == 0) continue;
-    gint32 a = goodix_enclave_atan2 (gy[i], gx[i]);
-    gint bin = (a + 0x3244) * 36 / (2 * 0x3244);
-    if (bin < 0) bin = 0; if (bin > 35) bin = 35;
-    hist[bin]++;
+
+  gint64 max_mag = 0;
+  for (gsize i = 0; i < total; i++) {
+    gint64 m = (gint64)gx[i] * gx[i] + (gint64)gy[i] * gy[i];
+    mag[i] = m;
+    if (m > max_mag)
+      max_mag = m;
   }
-  guint found = 0;
-  for (guint y = 1; y + 1 < h && found < GOODIX_ENCLAVE_MAX_FEATURES; y++)
-    for (guint x = 1; x + 1 < w && found < GOODIX_ENCLAVE_MAX_FEATURES; x++) {
-      guint idx = y * w + x;
-      gint32 mag = gx[idx] * gx[idx] + gy[idx] * gy[idx];
-      if (mag == 0) continue;
-      /* local-max test vs 4 neighbours */
-      if (mag <= (gx[idx-1]*gx[idx-1]+gy[idx-1]*gy[idx-1]) ||
-          mag <= (gx[idx+1]*gx[idx+1]+gy[idx+1]*gy[idx+1]) ||
-          mag <= (gx[idx-w]*gx[idx-w]+gy[idx-w]*gy[idx-w]) ||
-          mag <= (gx[idx+w]*gx[idx+w]+gy[idx+w]*gy[idx+w]))
+
+  if (max_mag == 0) {
+    *count_out = 0;
+    return TRUE;
+  }
+
+  /* Collect local maxima across the full image before sorting and NMS. */
+  gint64 mag_floor = max_mag / 64;
+  if (mag_floor < 16)
+    mag_floor = 16;
+
+  GArray *cands = g_array_new (FALSE, FALSE, sizeof (EnclaveCand));
+  guint margin = (w >= 16 && h >= 16) ? 4 : 1;
+  gboolean filter_zero_bg = (w >= 120 && h >= 120);
+
+  for (guint y = margin; y + margin < h; y++) {
+    for (guint x = margin; x + margin < w; x++) {
+      gsize idx = (gsize)y * w + x;
+      gint64 m = mag[idx];
+      if (m < mag_floor)
         continue;
-      gint32 angle = goodix_enclave_atan2 (gy[idx], gx[idx]);
-      /* parabolic interpolation on histogram peak */
-      gint bin = (angle + 0x3244) * 36 / (2 * 0x3244);
-      if (bin >= 1 && bin < 35) {
-        gint denom = hist[bin-1] - 2*hist[bin] + hist[bin+1];
-        if (denom != 0)
-          angle += (gint32)(((hist[bin-1] - hist[bin+1]) * 0x3244 / 36) / (2 * denom));
+
+      /* On assembled swipe images, ignore artificial canvas-border edges
+       * adjacent to pure-black (0) padding pixels so real ridge features
+       * aren't crowded out. */
+      if (filter_zero_bg) {
+        gboolean near_bg = FALSE;
+        for (gint dy = -3; dy <= 3 && !near_bg; dy++)
+          for (gint dx = -3; dx <= 3; dx++)
+            if (gray[(gsize)((gint)y + dy) * w + ((gint)x + dx)] < 4) {
+              near_bg = TRUE;
+              break;
+            }
+        if (near_bg)
+          continue;
       }
+
+      /* Strict-or-tie break 8-neighbour local maximum. */
+      if (m < mag[idx - 1] || m <= mag[idx + 1] ||
+          m < mag[idx - w] || m <= mag[idx + w] ||
+          m < mag[idx - w - 1] || m < mag[idx - w + 1] ||
+          m <= mag[idx + w - 1] || m <= mag[idx + w + 1])
+        continue;
+
+      /* Smooth orientation tensor over 3x3 neighbourhood to suppress noise. */
+      gint64 sum_c = 0, sum_a = 0;
+      for (gint dy = -1; dy <= 1; dy++) {
+        for (gint dx = -1; dx <= 1; dx++) {
+          gsize ni = (gsize)((gint)y + dy) * w + ((gint)x + dx);
+          sum_c += cross[ni];
+          sum_a += aniso[ni];
+        }
+      }
+      gint32 t_ang = goodix_enclave_atan2 (
+        (gint32)CLAMP (sum_c >> 4, G_MININT32 / 2, G_MAXINT32 / 2),
+        (gint32)CLAMP (sum_a >> 4, G_MININT32 / 2, G_MAXINT32 / 2));
+      gint32 ridge_ang = t_ang / 2; /* Q12 in [-0x1922, 0x1922] */
+
+      EnclaveCand cand;
+      cand.x = x;
+      cand.y = y;
+      cand.angle = ridge_ang;
+      cand.score = (guint)MIN (m, (gint64)G_MAXUINT32);
+      g_array_append_val (cands, cand);
+    }
+  }
+
+  g_array_sort_with_data (cands, cmp_cand, NULL);
+
+  /* Adaptive NMS radius so small frames still keep enough keypoints. */
+  gint nms_r = (w >= 96 && h >= 48) ? ENCLAVE_NMS_RADIUS : 4;
+  gint nms_r2 = nms_r * nms_r;
+
+  guint found = 0;
+  for (guint pass = 0; pass < 2 && found < GOODIX_ENCLAVE_MAX_FEATURES; pass++) {
+    gint r2 = (pass == 0) ? nms_r2 : 4;
+    for (guint i = 0; i < cands->len && found < GOODIX_ENCLAVE_MAX_FEATURES; i++) {
+      const EnclaveCand *cand = &g_array_index (cands, EnclaveCand, i);
+      gboolean too_close = FALSE;
+      for (guint k = 0; k < found; k++) {
+        gint dx = (gint)(out[k].x >> 8) - (gint)cand->x;
+        gint dy = (gint)(out[k].y >> 8) - (gint)cand->y;
+        if (dx * dx + dy * dy < r2) {
+          too_close = TRUE;
+          break;
+        }
+      }
+      if (too_close)
+        continue;
+
       GoodixEnclaveFeature *rec = &out[found++];
       memset (rec, 0, sizeof (*rec));
-      rec->x = ((x + 8) & 0xfff0);
-      rec->y = ((y + 8) & 0xfff0);
-      rec->orientation = (guint16)((angle >> 8) + 0x80) & 0xff00;
-      rec->quality = (guint16)(mag > 0xffff ? 0xffff : mag);
+      /* Q8 coordinates quantized to 1/16 px without wrapping past 256 px. */
+      rec->x = (((cand->x << 8) + 8u) & 0xfffffff0u);
+      rec->y = (((cand->y << 8) + 8u) & 0xfffffff0u);
+      rec->orientation = (guint16)(gint16)cand->angle;
+      guint q = (guint)sqrt ((gdouble)cand->score);
+      rec->quality = (guint16)MIN (q, 0xffffu);
+
+      gsize idx = (gsize)cand->y * w + cand->x;
       rec->field_0c = (guint32)cross[idx];
       rec->field_10 = (guint32)aniso[idx];
+
+      gdouble rad = (gdouble)cand->angle / 4096.0;
+      gdouble c = cos (rad);
+      gdouble s = sin (rad);
+      gint8 fine[16], coarse[16];
+      guint32 c_fine = build_patch_4x4 (gray, w, h, cand->x, cand->y, c, s, 2.0, fine);
+      guint32 c_coarse = build_patch_4x4 (gray, w, h, cand->x, cand->y, c, s, 5.0, coarse);
+      store_patch_fine (rec, fine);
+      store_patch_coarse (rec, coarse);
+      rec->field_34 = (c_fine & 0xffffu) | ((c_coarse & 0xffffu) << 16);
     }
-  g_qsort_with_data (out, found, sizeof (GoodixEnclaveFeature), cmp_feature, NULL);
+    /* Only run relaxed second pass if the primary pass had too few points. */
+    if (found >= 16)
+      break;
+  }
+
+  g_array_free (cands, TRUE);
+  qsort (out, found, sizeof (GoodixEnclaveFeature), cmp_feature_qsort);
   *count_out = found;
   return TRUE;
 }
 
-/* ---- Template: subtemplate set + TLV pack/unpack (round-trip only) ---- */
+/* ---- Template: subtemplate set + TLV pack/unpack ---- */
 struct _GoodixEnclaveTemplate {
   guint count; /* subtemplates */
   GoodixEnclaveFeature **subs;
   guint *sub_counts;
 };
-typedef struct { guint width, height; GoodixEnclaveFeature *feats; guint n; } Sub;
-static void
-sub_free (void *p) { g_free (p); }
+
 guint
-goodix_enclave_template_count (const GoodixEnclaveTemplate *t) { return t ? t->count : 0; }
+goodix_enclave_template_count (const GoodixEnclaveTemplate *t)
+{
+  return t ? t->count : 0;
+}
+
 guint
-goodix_enclave_template_sub_count (const GoodixEnclaveTemplate *t, guint idx) { return (t && idx < t->count) ? t->sub_counts[idx] : 0; }
+goodix_enclave_template_sub_count (const GoodixEnclaveTemplate *t, guint idx)
+{
+  return (t && idx < t->count) ? t->sub_counts[idx] : 0;
+}
+
 gboolean
 goodix_enclave_enroll (const guint16 *frames, guint frame_count, guint w, guint h,
                        GoodixEnclaveTemplate **out, GError **error)
@@ -220,9 +560,7 @@ goodix_enclave_enroll (const guint16 *frames, guint frame_count, guint w, guint 
     tpl->subs[f] = g_new0 (GoodixEnclaveFeature, GOODIX_ENCLAVE_MAX_FEATURES);
     GError *e = NULL;
     if (!goodix_enclave_extract_features (frames + (gsize)f * w * h, w, h,
-                                           tpl->subs[f], &tpl->sub_counts[f], &e)) {
-      g_propagate_error (error, e);
-      /* keep empty subtemplate rather than fail whole enroll */
+                                          tpl->subs[f], &tpl->sub_counts[f], &e)) {
       g_clear_error (&e);
       tpl->sub_counts[f] = 0;
     }
@@ -230,204 +568,264 @@ goodix_enclave_enroll (const guint16 *frames, guint frame_count, guint w, guint 
   *out = tpl;
   return TRUE;
 }
+
 void
 goodix_enclave_template_free (GoodixEnclaveTemplate *tpl)
 {
   if (!tpl) return;
   for (guint i = 0; i < tpl->count; i++) g_free (tpl->subs[i]);
-  g_free (tpl->subs); g_free (tpl->sub_counts); g_free (tpl);
-}
-/* ---- Exact metric: FUN_180049670 orientation histogram scorer ---- */
-/* 2x2 orientation-pair histogram over the overlap of two feature planes.
- * param_7 histogram is 16 entries indexed by bVar2 + bVar1*2 (byte values
- * < 2). param_8 is the match count. param_9 optional mismatch mask. */
-static gint
-enclave_hist_score (const guint8 *plane_a, guint wa, guint ha,
-                    const guint8 *plane_b, guint wb, guint hb,
-                    guint off_x, guint off_y, guint *hist16,
-                    guint8 *mismatch_mask)
-{
-  guint w = wa < wb ? wa : wb;
-  guint h = ha < hb ? ha : hb;
-  if (off_x >= w || off_y >= h) return 0;
-  w -= off_x; h -= off_y;
-  guint count = 0;
-  for (guint y = 0; y < h; y++)
-    for (guint x = 0; x < w; x++) {
-      guint8 b1 = plane_b[y * wb + x];
-      guint8 b2 = plane_a[(y + off_y) * wa + (x + off_x)];
-      if (b1 < 2 && b2 < 2) {
-        hist16[b2 + b1 * 2]++;
-        count++;
-        if (mismatch_mask && b1 != b2)
-          mismatch_mask[y * w + x] = 0xff;
-      }
-    }
-  return (gint)count;
+  g_free (tpl->subs);
+  g_free (tpl->sub_counts);
+  g_free (tpl);
 }
 
-/* ---- Score variants: FUN_180047510 (A) and FUN_180047df0 (B) ---- */
-/* Returns 0x80 (128) sentinel on failure, per vendor convention. */
-static gint
-enclave_score_variant_a (gint param_1, gint param_2, gint param_3, gint param_4,
-                         const gint *config)
+/* ---- FUN_18002ea60: orientation residual wrap + 9-bin modal recenter ---- */
+static gint16
+wrap_half_pi (gint32 d)
 {
-  if (param_1 == 0) return 0x80;
-  gint iVar2 = (param_1 >> 1) + param_3 * 0x100;
-  if ((param_2 >> 1) < param_1)
-    iVar2 = config[0] + 0x26 + iVar2 / param_1;
-  else
-    iVar2 = iVar2 / (param_1 + 1) + (param_1 * 0x13) / (param_2 >> 1)
-          + config[1] + 0x13;
-  gint iVar1;
-  if (param_1 < 1) iVar1 = 0;
-  else {
-    iVar1 = ((param_1 >> 1) + param_4 * 0x100) / param_1 + config[2];
-    if (0x17 < iVar1) return iVar2;
+  if (d > ENCLAVE_HALF_PI_Q12)
+    d -= ENCLAVE_PI_Q12;
+  else if (d < -ENCLAVE_HALF_PI_Q12)
+    d += ENCLAVE_PI_Q12;
+  return (gint16)d;
+}
+
+static void
+enclave_recenter_residuals (gint16 *residuals, guint count)
+{
+  if (count == 0)
+    return;
+  gint hist[9] = { 0 };
+  for (guint i = 0; i < count; i++) {
+    gint bin = ((gint)(residuals[i] + ENCLAVE_HALF_PI_Q12) * 9) / (ENCLAVE_HALF_PI_Q12 * 2);
+    if (bin < 0) bin = 0;
+    if (bin > 8) bin = 8;
+    hist[bin]++;
   }
-  if (0xe6 < iVar2 && 0x10 < iVar1) return iVar2;
-  return 0x80;
-}
-static gint
-enclave_score_variant_b (gint param_1, gint param_2, gint param_3, gint param_4,
-                         const gint *config, gint state_40, gint state_3c)
-{
-  if (param_1 == 0) return 0x80;
-  gint iVar3 = (param_1 >> 1) + param_3 * 0x100;
-  if ((param_2 >> 1) < param_1)
-    iVar3 = config[0] + 0x26 + iVar3 / param_1;
-  else
-    iVar3 = iVar3 / (param_1 + 1) + (param_1 * 0x13) / (param_2 >> 1)
-          + config[1] + 0x13;
-  gint iVar2;
-  if (param_1 < 1) iVar2 = 0;
-  else
-    iVar2 = ((param_1 >> 1) + param_4 * 0x100) / param_1 + config[2];
-  if (0x17 < iVar2) return iVar3;
-  if (0x12 < iVar2 && 0x3e < state_40) return iVar3;
-  if (0x13 < iVar2 && 0x32 < state_40) return iVar3;
-  if (0x11 < iVar2 &&
-      ((0x28 < state_40 && 7 < state_3c) || 8 < state_3c))
-    return iVar3;
-  if (0xe6 < iVar3 && 0x10 < iVar2) return iVar3;
-  return 0x80;
+  gint best_bin = 0;
+  for (gint b = 1; b < 9; b++)
+    if (hist[b] > hist[best_bin])
+      best_bin = b;
+  gint offset = ((best_bin - 4) * ENCLAVE_HALF_PI_Q12 * 2 + 4) / 9;
+  for (guint i = 0; i < count; i++)
+    residuals[i] = wrap_half_pi ((gint32)residuals[i] - offset);
 }
 
-/* ---- Orientation matcher: FUN_18004e380 ---- */
-/* Ratio gate: within 20% (a*5 <= b*6 && b*5 <= a*6), threshold 0x2ffff,
- * angular window around 0x3244/0x6488, quality tiers < 0x32 / < 300. */
-static gboolean
-enclave_orientation_pair_ok (gint a, gint b, gint tolerance)
+/* ---- FUN_18002fd30: iterative farthest-from-mean outlier filter ---- */
+static void
+enclave_filter_correspondences (const gint16 *residuals, gint *keep, guint count,
+                                gint tight_gate, gint reject_gate)
 {
-  if (a * 5 > b * 6 || b * 5 > a * 6) return FALSE;
-  if (a <= 0x2ffff && b <= 0x2ffff) {
-    gint d = a - b; if (d < 0) d = -d;
-    if (d > tolerance) return FALSE;
-  }
-  return TRUE;
-}
+  for (guint i = 0; i < count; i++)
+    keep[i] = 1;
 
-/* ---- Correspondence outlier filter: FUN_18002fd30 ---- */
-/* Iteratively drop the pair farthest from the weighted-mean orientation,
- * up to 31 iterations, until max residual <= 0x400 (or 0x200 in mode). */
-static gboolean
-enclave_filter_correspondences (gint *pairs, gint *flags, gint count,
-                               gint local_e0, gint local_e4)
-{
   for (gint iter = 0; iter < 0x1f; iter++) {
     gint sum = 0, n = 0;
-    for (gint i = 0; i < count; i++)
-      if (flags[i]) { sum += pairs[i]; n++; }
-    if (n == 0) return FALSE;
-    gint mean = (n >> 1) + sum; mean /= n;
+    for (guint i = 0; i < count; i++)
+      if (keep[i]) { sum += residuals[i]; n++; }
+    if (n == 0)
+      return;
+    gint mean = ((n >> 1) + sum) / n;
     gint worst = -1, worst_delta = -1;
-    for (gint i = 0; i < count; i++) {
-      if (!flags[i]) continue;
-      gint d = pairs[i] - mean; if (d < 0) d = -d;
-      if (d > worst_delta) { worst_delta = d; worst = i; }
+    for (guint i = 0; i < count; i++) {
+      if (!keep[i]) continue;
+      gint d = (gint)residuals[i] - mean;
+      if (d < 0) d = -d;
+      if (d > worst_delta) { worst_delta = d; worst = (gint)i; }
     }
-    if (worst_delta <= local_e0) return TRUE;
-    if (worst_delta > local_e4) return FALSE;
-    flags[worst] = 0;
+    if (worst < 0)
+      return;
+    keep[worst] = 0;
+    /* Recompute mean after dropping worst, matching FUN_18002fd30. */
+    sum = 0; n = 0;
+    for (guint i = 0; i < count; i++)
+      if (keep[i]) { sum += residuals[i]; n++; }
+    if (n == 0) {
+      keep[worst] = 1;
+      return;
+    }
+    mean = ((n >> 1) + sum) / n;
+    gint d = (gint)residuals[worst] - mean;
+    if (d < 0) d = -d;
+    if (d <= tight_gate) {
+      keep[worst] = 1;
+      return;
+    }
+    if (d >= reject_gate) {
+      keep[worst] = 1;
+      return;
+    }
   }
-  return FALSE;
 }
 
-/* Match core (FUN_180030c00/FUN_1800331e0), UNVALIDATED.
- * Exact metric: FUN_18004e380 orientation-pair matching (20% ratio gate,
- * 0x3244/0x6488 angular window), FUN_180049670 histogram scoring,
- * FUN_180047df0 score variant B, FUN_18002fd30 outlier filter. */
-static gint
+/* ---- Descriptor + orientation + pairwise geometric matcher ---- */
+static gdouble
+feature_similarity (const GoodixEnclaveFeature *a, const GoodixEnclaveFeature *b)
+{
+  gint8 af[16], bf[16], ac[16], bc[16];
+  load_patch_fine (a, af);
+  load_patch_fine (b, bf);
+  load_patch_coarse (a, ac);
+  load_patch_coarse (b, bc);
+
+  gboolean has_fine = ((a->field_34 & 0xffffu) != 0) && ((b->field_34 & 0xffffu) != 0);
+  gboolean has_coarse = ((a->field_34 >> 16) != 0) && ((b->field_34 >> 16) != 0);
+
+  if (has_fine && has_coarse)
+    return 0.5 * patch_sim_pi_inv (af, bf) + 0.5 * patch_sim_pi_inv (ac, bc);
+  if (has_fine)
+    return patch_sim_pi_inv (af, bf);
+  if (has_coarse)
+    return patch_sim_pi_inv (ac, bc);
+  return 0.0;
+}
+
+typedef struct {
+  guint   ia;
+  guint   ib;
+  gdouble sim;
+} MatchPair;
+
+static int
+cmp_pair_desc_qsort (const void *a, const void *b)
+{
+  const MatchPair *pa = a;
+  const MatchPair *pb = b;
+  if (pb->sim > pa->sim) return 1;
+  if (pb->sim < pa->sim) return -1;
+  return 0;
+}
+
+static gdouble
 score_subtemplate (const GoodixEnclaveFeature *a, guint na,
                    const GoodixEnclaveFeature *b, guint nb)
 {
-  /* FUN_18004e380: pair enrolled/probe features by 20% magnitude ratio
-   * and angular window; collect orientation deltas for FUN_18002fd30. */
-  gint pairs[GOODIX_ENCLAVE_MAX_FEATURES];
-  gint flags[GOODIX_ENCLAVE_MAX_FEATURES];
-  gint n_pairs = 0;
-  for (guint i = 0; i < na && n_pairs < (gint)nb; i++) {
-    for (guint j = 0; j < nb; j++) {
-      gint mag_a = (gint)a[i].quality, mag_b = (gint)b[j].quality;
-      if (mag_a <= 0 || mag_b <= 0) continue;
-      if (!enclave_orientation_pair_ok (mag_a, mag_b, 0x3244)) continue;
-      gint d = (gint)a[i].orientation - (gint)b[j].orientation;
-      if (d < 0) d = -d;
-      if (d > 0x3244) continue;
-      pairs[n_pairs] = d;
-      flags[n_pairs] = 1;
-      n_pairs++;
-      break;
+  if (na < 4 || nb < 4)
+    return 0.0;
+
+  /* 1. Mutual-best descriptor pairing (invariant to translation/pi-flip). */
+  gint best_b_for_a[GOODIX_ENCLAVE_MAX_FEATURES];
+  gdouble best_sim_a[GOODIX_ENCLAVE_MAX_FEATURES];
+  gint best_a_for_b[GOODIX_ENCLAVE_MAX_FEATURES];
+  gdouble best_sim_b[GOODIX_ENCLAVE_MAX_FEATURES];
+
+  guint ca = MIN (na, GOODIX_ENCLAVE_MAX_FEATURES);
+  guint cb = MIN (nb, GOODIX_ENCLAVE_MAX_FEATURES);
+  for (guint i = 0; i < ca; i++) { best_b_for_a[i] = -1; best_sim_a[i] = ENCLAVE_MIN_SIM; }
+  for (guint j = 0; j < cb; j++) { best_a_for_b[j] = -1; best_sim_b[j] = ENCLAVE_MIN_SIM; }
+
+  for (guint i = 0; i < ca; i++) {
+    for (guint j = 0; j < cb; j++) {
+      gdouble s = feature_similarity (&a[i], &b[j]);
+      if (s > best_sim_a[i]) { best_sim_a[i] = s; best_b_for_a[i] = (gint)j; }
+      if (s > best_sim_b[j]) { best_sim_b[j] = s; best_a_for_b[j] = (gint)i; }
     }
   }
-  if (n_pairs <= 3) return 0;
-  /* FUN_18002fd30: drop farthest-from-mean pairs, budget 0x1f, gates
-   * 0x400 (accept) / 0x6088 (reject). */
-  if (!enclave_filter_correspondences (pairs, flags, n_pairs,
-                                       0x400, 0x6088))
-    return 0;
-  gint kept = 0;
-  for (gint i = 0; i < n_pairs; i++) if (flags[i]) kept++;
-  if (kept <= 3 || kept >= 30) return 0;
-  /* FUN_180047df0 (variant B): config from subtemplate quality state,
-   * state_40/state_3c from the surviving pair count. */
-  gint config[3] = { 0, 0, 0 };
-  gint s = enclave_score_variant_b (kept, (gint)(na * nb),
-                                    kept * 2, kept,
-                                    config, kept * 2, kept);
-  if (s == 0x80) return 0;
-  return s;
+
+  MatchPair pairs[GOODIX_ENCLAVE_MAX_FEATURES];
+  guint n_pairs = 0;
+  for (guint i = 0; i < ca; i++) {
+    gint j = best_b_for_a[i];
+    if (j >= 0 && best_a_for_b[j] == (gint)i) {
+      pairs[n_pairs].ia = i;
+      pairs[n_pairs].ib = (guint)j;
+      pairs[n_pairs].sim = best_sim_a[i];
+      n_pairs++;
+    }
+  }
+
+  if (n_pairs < 4)
+    return 0.0;
+
+  /* Sort strongest descriptors first; FUN_18002fd30 works on up to 32 pairs. */
+  qsort (pairs, n_pairs, sizeof (MatchPair), cmp_pair_desc_qsort);
+  if (n_pairs > 32)
+    n_pairs = 32;
+
+  /* 2. Orientation residual recentering (FUN_18002ea60) + outlier filter (FUN_18002fd30). */
+  gint16 residuals[32];
+  gint keep[32];
+  for (guint k = 0; k < n_pairs; k++) {
+    gint32 oa = (gint16)a[pairs[k].ia].orientation;
+    gint32 ob = (gint16)b[pairs[k].ib].orientation;
+    residuals[k] = wrap_half_pi (oa - ob);
+  }
+  enclave_recenter_residuals (residuals, n_pairs);
+  enclave_filter_correspondences (residuals, keep, n_pairs, 0x200, 0x3044);
+
+  /* Require tight residual coherence around modal rotation. */
+  MatchPair ori_pairs[32];
+  guint n_ori = 0;
+  for (guint k = 0; k < n_pairs; k++) {
+    if (keep[k] && ABS ((gint)residuals[k]) <= 0x400) /* ~14.3 degrees */
+      ori_pairs[n_ori++] = pairs[k];
+  }
+  if (n_ori < 4)
+    return 0.0;
+
+  /* 3. Pairwise geometric consistency (rigid distance preservation). */
+  guint best_inliers = 0;
+  gdouble best_mean_sim = 0.0;
+
+  for (guint seed = 0; seed < n_ori; seed++) {
+    guint ia0 = ori_pairs[seed].ia;
+    guint ib0 = ori_pairs[seed].ib;
+    gdouble ax0 = a[ia0].x / 256.0, ay0 = a[ia0].y / 256.0;
+    gdouble bx0 = b[ib0].x / 256.0, by0 = b[ib0].y / 256.0;
+    guint inliers = 0;
+    gdouble sim_sum = 0.0;
+
+    for (guint k = 0; k < n_ori; k++) {
+      guint ia = ori_pairs[k].ia;
+      guint ib = ori_pairs[k].ib;
+      gdouble dax = a[ia].x / 256.0 - ax0;
+      gdouble day = a[ia].y / 256.0 - ay0;
+      gdouble dbx = b[ib].x / 256.0 - bx0;
+      gdouble dby = b[ib].y / 256.0 - by0;
+      gdouble da = sqrt (dax * dax + day * day);
+      gdouble db = sqrt (dbx * dbx + dby * dby);
+      gdouble tol = MAX (4.0, 0.15 * MAX (da, db));
+      if (fabs (da - db) <= tol) {
+        inliers++;
+        sim_sum += ori_pairs[k].sim;
+      }
+    }
+
+    if (inliers > best_inliers ||
+        (inliers == best_inliers && sim_sum > best_mean_sim * (gdouble)best_inliers)) {
+      best_inliers = inliers;
+      best_mean_sim = inliers ? (sim_sum / (gdouble)inliers) : 0.0;
+    }
+  }
+
+  if (best_inliers < 4)
+    return 0.0;
+
+  guint denom = MIN (32u, MIN (ca, cb));
+  gdouble inlier_ratio = denom ? ((gdouble)best_inliers / (gdouble)denom) : 0.0;
+  gdouble count_factor = MIN (1.0, (gdouble)best_inliers / 10.0);
+  gdouble score = (0.55 * inlier_ratio + 0.45 * best_mean_sim) * count_factor;
+  if (score < 0.0) score = 0.0;
+  if (score > 1.0) score = 1.0;
+  return score;
 }
+
 gdouble
 goodix_enclave_verify (const GoodixEnclaveTemplate *tpl, const guint16 *raw,
                        guint w, guint h)
 {
-  if (!tpl || !raw) return 0.0;
+  if (!tpl || !raw)
+    return 0.0;
   GoodixEnclaveFeature probe[GOODIX_ENCLAVE_MAX_FEATURES];
-  guint np = 0; GError *e = NULL;
-  if (!goodix_enclave_extract_features (raw, w, h, probe, &np, &e)) return 0.0;
-  /* Gates (FUN_180030c00): count>3, <30. */
-  if (np <= 3 || np >= 30) return 0.0;
-  gint best_score = -1, best_m5 = -1, best_m1 = -1, best_m18 = -1;
-  for (guint i = 0; i < tpl->count; i++) {
-    gint s = score_subtemplate (tpl->subs[i], tpl->sub_counts[i], probe, np);
-    /* FUN_180030c00 per-subtemplate gates. */
-    if (s <= 47 || s > 234 || s < 209 || s > 250 || s <= 240) {
-      if (tpl->sub_counts[i] < 7) s = s / 2; /* FUN_180034f40 second pass */
-      else continue;
-    }
-    if (s > best_score) {
-      best_score = s; best_m5 = s; best_m1 = s; best_m18 = s;
-    }
+  guint np = 0;
+  GError *e = NULL;
+  if (!goodix_enclave_extract_features (raw, w, h, probe, &np, &e)) {
+    g_clear_error (&e);
+    return 0.0;
   }
-  (void)best_m5; (void)best_m1; (void)best_m18;
-  if (best_score < 0) return 0.0;
-  /* final score: (accumulated*100)/count >> 8, normalised to 0..1 */
-  gint final_score = (best_score * 100) / (gint)np >> 8;
-  if (final_score < 0) final_score = 0;
-  if (final_score > 100) final_score = 100;
-  return final_score / 100.0;
+  return goodix_enclave_match_features (tpl, probe, np);
 }
+
 GoodixEnclaveTemplate *
 goodix_enclave_template_from_features (const GoodixEnclaveFeature *feats,
                                        guint count)
@@ -437,86 +835,119 @@ goodix_enclave_template_from_features (const GoodixEnclaveFeature *feats,
   tpl->subs = g_new (GoodixEnclaveFeature *, 1);
   tpl->sub_counts = g_new (guint, 1);
   tpl->subs[0] = g_new0 (GoodixEnclaveFeature, count ? count : 1);
-  if (count) memcpy (tpl->subs[0], feats, count * sizeof (GoodixEnclaveFeature));
+  if (count)
+    memcpy (tpl->subs[0], feats, count * sizeof (GoodixEnclaveFeature));
   tpl->sub_counts[0] = count;
   return tpl;
 }
+
 GoodixEnclaveProbe *
-goodix_enclave_probe_new (void) { return g_new0 (GoodixEnclaveProbe, 1); }
+goodix_enclave_probe_new (void)
+{
+  return g_new0 (GoodixEnclaveProbe, 1);
+}
+
 void
 goodix_enclave_probe_free (GoodixEnclaveProbe *p)
-{ if (p) { g_free (p->packed_template); g_free (p); } }
+{
+  if (p) {
+    g_free (p->packed_template);
+    g_free (p);
+  }
+}
+
 const GoodixEnclaveFeature *
 goodix_enclave_template_features (const GoodixEnclaveTemplate *tpl, guint *count_out)
 {
-  if (!tpl || tpl->count == 0) return NULL;
-  if (count_out) *count_out = tpl->sub_counts[0];
+  if (!tpl || tpl->count == 0)
+    return NULL;
+  if (count_out)
+    *count_out = tpl->sub_counts[0];
   return tpl->subs[0];
 }
+
 gdouble
 goodix_enclave_match_features (const GoodixEnclaveTemplate *tpl,
                                const GoodixEnclaveFeature *feats, guint count)
 {
-  if (!tpl || !feats) return 0.0;
-  if (count <= 3 || count >= 30) return 0.0;
-  gint best = -1;
+  if (!tpl || !feats || count < 4)
+    return 0.0;
+  gdouble best = 0.0;
   for (guint i = 0; i < tpl->count; i++) {
-    gint s = score_subtemplate (tpl->subs[i], tpl->sub_counts[i], feats, count);
-    if (tpl->sub_counts[i] < 7) s /= 2; /* FUN_180034f40 second pass */
-    if (s > best) best = s;
+    gdouble s = score_subtemplate (tpl->subs[i], tpl->sub_counts[i], feats, count);
+    if (s > best)
+      best = s;
   }
-  if (best < 0) return 0.0;
-  gint final_score = (best * 100) / (gint)count >> 8;
-  if (final_score < 0) final_score = 0;
-  if (final_score > 100) final_score = 100;
-  return final_score / 100.0;
+  return best;
 }
+
 static guint32
 crc32_ieee (const guint8 *data, guint32 len)
 {
   guint32 crc = 0xffffffffu;
   for (guint32 i = 0; i < len; i++) {
     crc ^= data[i];
-    for (gint b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+    for (gint b = 0; b < 8; b++)
+      crc = (crc & 1) ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
   }
   return crc ^ 0xffffffffu;
 }
+
 GBytes *
 goodix_enclave_template_pack (const GoodixEnclaveTemplate *tpl, GError **error)
 {
-  if (!tpl) { g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "null template"); return NULL; }
+  if (!tpl) {
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "null template");
+    return NULL;
+  }
   GByteArray *ba = g_byte_array_new ();
-  guint8 hdr[2] = { 0x87, 0x00 }; g_byte_array_append (ba, hdr, 2);
+  guint8 hdr[2] = { 0x87, 0x00 };
+  g_byte_array_append (ba, hdr, 2);
+
   struct { guint8 tag; guint32 val; } tags[] = {
     { 0x86, 0x2dcef5 }, { 0x81, 0x2dcef5 }, { 0x98, 9 }, { 0x9a, 0 },
     { 0x9b, 0 }, { 0x91, tpl->count }, { 0x97, 0 }, { 0x92, 0 },
     { 0x9e, 0 }, { 0x9f, 0 }, { 0x9c, 0 }, { 0x9d, 0 }, { 0xfa, 0 }, { 0xfb, 0 },
   };
-  for (guint i = 0; i < sizeof(tags)/sizeof(*tags); i++) {
-    guint8 b[5] = { tags[i].tag, (guint8)tags[i].val, (guint8)(tags[i].val>>8),
-                    (guint8)(tags[i].val>>16), (guint8)(tags[i].val>>24) };
+  for (guint i = 0; i < G_N_ELEMENTS (tags); i++) {
+    guint8 b[5] = {
+      tags[i].tag,
+      (guint8)tags[i].val,
+      (guint8)(tags[i].val >> 8),
+      (guint8)(tags[i].val >> 16),
+      (guint8)(tags[i].val >> 24),
+    };
     g_byte_array_append (ba, b, 5);
   }
   for (guint s = 0; s < tpl->count; s++) {
-    guint8 t = 0x96; g_byte_array_append (ba, &t, 1);
+    guint8 t = 0x96;
+    g_byte_array_append (ba, &t, 1);
     for (guint f = 0; f < tpl->sub_counts[s]; f++) {
-      guint8 rec[56]; memset (rec, 0, sizeof rec);
+      guint8 rec[56];
       memcpy (rec, &tpl->subs[s][f], sizeof (GoodixEnclaveFeature));
       g_byte_array_append (ba, rec, 56);
     }
-    guint8 tag93 = 0x93; g_byte_array_append (ba, &tag93, 1);
+    guint8 tag93 = 0x93;
+    g_byte_array_append (ba, &tag93, 1);
   }
   guint32 crc = crc32_ieee (ba->data, ba->len);
-  guint8 cb[4] = { (guint8)crc, (guint8)(crc>>8), (guint8)(crc>>16), (guint8)(crc>>24) };
+  guint8 cb[4] = {
+    (guint8)crc,
+    (guint8)(crc >> 8),
+    (guint8)(crc >> 16),
+    (guint8)(crc >> 24),
+  };
   g_byte_array_append (ba, cb, 4);
   GBytes *out = g_bytes_new (ba->data, ba->len);
   g_byte_array_free (ba, TRUE);
   return out;
 }
+
 GoodixEnclaveTemplate *
 goodix_enclave_template_unpack (GBytes *bytes, GError **error)
 {
-  if (!bytes || g_bytes_get_size (bytes) < 10) {
+  gsize size = bytes ? g_bytes_get_size (bytes) : 0;
+  if (!bytes || size < 10) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "template too short");
     return NULL;
   }
@@ -525,54 +956,78 @@ goodix_enclave_template_unpack (GBytes *bytes, GError **error)
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "bad template magic");
     return NULL;
   }
-  guint32 len = g_bytes_get_size (bytes);
-  guint32 stored = d[len-4] | (d[len-3]<<8) | (d[len-2]<<16) | ((guint32)d[len-1]<<24);
-  if (crc32_ieee (d, len - 4) != stored) {
+  gsize payload_end = size - 4;
+  guint32 stored = (guint32)d[payload_end] |
+                   ((guint32)d[payload_end + 1] << 8) |
+                   ((guint32)d[payload_end + 2] << 16) |
+                   ((guint32)d[payload_end + 3] << 24);
+  if (crc32_ieee (d, (guint32)payload_end) != stored) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "template CRC mismatch");
     return NULL;
   }
-  /* Walk TLV records; locate 0x91 count, then 0x96 subtemplates. */
-  guint count = 0; guint pos = 2;
-  while (pos + 5 <= len - 4) {
+
+  /* Pass 1: read 5-byte header TLV tags until first 0x96 subtemplate marker. */
+  guint count = 0;
+  gsize pos = 2;
+  while (pos < payload_end && d[pos] != 0x96) {
+    if (pos + 5 > payload_end) {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "truncated template header");
+      return NULL;
+    }
     guint8 tag = d[pos];
-    guint32 val = d[pos+1] | (d[pos+2]<<8) | (d[pos+3]<<16) | ((guint32)d[pos+4]<<24);
-    if (tag == 0x91) count = val;
-    if (tag == 0x96) {
-      /* subtemplate payload follows until next 0x93; handled below */
-    }
+    guint32 val = (guint32)d[pos + 1] |
+                  ((guint32)d[pos + 2] << 8) |
+                  ((guint32)d[pos + 3] << 16) |
+                  ((guint32)d[pos + 4] << 24);
+    if (tag == 0x91)
+      count = val;
     pos += 5;
-    if (tag == 0x96 || tag == 0x93) {
-      /* payload bytes are raw 0x38 records; rescan: skip to next tag byte
-       * that is a known TLV tag followed by 4 bytes, by scanning for 0x93 */
-      while (pos < len - 4 && d[pos] != 0x93) pos += 56;
-      if (pos < len - 4) pos += 5; /* skip 0x93 record */
-    }
   }
+
+  if (count > ENCLAVE_MAX_SUBTPL) {
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "subtemplate count out of range");
+    return NULL;
+  }
+
   GoodixEnclaveTemplate *tpl = g_new0 (GoodixEnclaveTemplate, 1);
   tpl->count = count;
   tpl->subs = g_new0 (GoodixEnclaveFeature *, count ? count : 1);
   tpl->sub_counts = g_new0 (guint, count ? count : 1);
-  /* Second pass: collect 0x96 payloads in order. */
-  pos = 2; guint si = 0;
-  while (pos + 5 <= len - 4 && si < count) {
-    if (d[pos] == 0x96) {
-      guint start = pos + 1;
-      guint p = start;
-      while (p + 1 < len - 4 && d[p] != 0x93) p += 56;
-      if (p >= len - 4) {
-        /* No 0x93 terminator: clamp to the CRC boundary and only copy
-         * complete 56-byte records. */
-        p = len - 4;
+
+  /* Pass 2: parse count subtemplates framed by 1-byte 0x96 .. N*56 .. 1-byte 0x93. */
+  for (guint si = 0; si < count; si++) {
+    if (pos >= payload_end || d[pos] != 0x96) {
+      goodix_enclave_template_free (tpl);
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "missing 0x96 marker for subtemplate %u", si);
+      return NULL;
+    }
+    pos += 1;
+    gsize start = pos;
+    gsize p = start;
+    while (p < payload_end && d[p] != 0x93) {
+      if (p + 56 > payload_end) {
+        goodix_enclave_template_free (tpl);
+        g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                     "truncated subtemplate %u", si);
+        return NULL;
       }
-      guint n = (p - start) / 56;
-      if (n > 0 && (guint64)n * sizeof (GoodixEnclaveFeature) > (len - 4) - start)
-        n = ((len - 4) - start) / 56;
-      tpl->subs[si] = g_new0 (GoodixEnclaveFeature, n ? n : 1);
-      if (n > 0)
-        memcpy (tpl->subs[si], d + start, n * sizeof (GoodixEnclaveFeature));
-      tpl->sub_counts[si] = n;
-      si++; pos = p + 5;
-    } else pos += 5;
+      p += 56;
+    }
+    if (p >= payload_end || d[p] != 0x93) {
+      goodix_enclave_template_free (tpl);
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "missing 0x93 terminator for subtemplate %u", si);
+      return NULL;
+    }
+    guint n = (guint)((p - start) / 56);
+    if (n > GOODIX_ENCLAVE_MAX_FEATURES)
+      n = GOODIX_ENCLAVE_MAX_FEATURES;
+    tpl->subs[si] = g_new0 (GoodixEnclaveFeature, n ? n : 1);
+    if (n > 0)
+      memcpy (tpl->subs[si], d + start, n * sizeof (GoodixEnclaveFeature));
+    tpl->sub_counts[si] = n;
+    pos = p + 1; /* 0x93 is a 1-byte terminator */
   }
   return tpl;
 }

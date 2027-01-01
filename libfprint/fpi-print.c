@@ -552,6 +552,7 @@ fpi_print_enclave_match (FpPrint *template, FpPrint *print,
                                          "New print contains more than one print!");
       return FPI_MATCH_ERROR;
     }
+  gdouble best_score = 0.0;
   for (guint i = 0; i < template->prints->len; i++)
     {
       GBytes *tb = g_ptr_array_index (template->prints, i);
@@ -566,10 +567,14 @@ fpi_print_enclave_match (FpPrint *template, FpPrint *print,
       gdouble score = goodix_enclave_match_features (tpl, probe_feats, probe_count);
       goodix_enclave_template_free (tpl);
       goodix_enclave_template_free (probe_tpl);
-      fp_dbg ("enclave score %f", score);
+      if (score > best_score)
+        best_score = score;
+      fp_dbg ("enclave sub[%u] score %f (threshold %f)",
+              i, score, GOODIX_ENCLAVE_ACCEPT_THRESHOLD);
       if (score >= GOODIX_ENCLAVE_ACCEPT_THRESHOLD)
         return FPI_MATCH_SUCCESS;
     }
+  fp_dbg ("enclave best score %f -> FAIL", best_score);
   return FPI_MATCH_FAIL;
 }
 #endif /* HAVE_GOODIX_ENCLAVE */

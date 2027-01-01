@@ -1648,14 +1648,30 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
           frame_count, image->width, image->height);
 #ifdef HAVE_GOODIX_ENCLAVE
   {
-    /* UNVALIDATED enclave path: extract from the raw 12-bit frame of the
-     * last stripe; the assembled image carries the probe for matching. */
+    /* UNVALIDATED enclave path: extract from the assembled, flat-fielded,
+     * normalized swipe image (self->raw holds a blank finger-off frame at
+     * submit_swipe time). Widen 8-bit grayscale to 12-bit (<< 4) to match
+     * goodix_enclave_extract_features()'s input range. */
+    gsize img_len = 0;
+    const guint8 *img_data = fp_image_get_data (image, &img_len);
+    gsize npix = (gsize) image->width * image->height;
+    g_autofree guint16 *raw12 = NULL;
     GoodixEnclaveProbe *probe = goodix_enclave_probe_new ();
     GoodixEnclaveFeature feats[GOODIX_ENCLAVE_MAX_FEATURES];
-    guint nfeats = 0; GError *probe_error = NULL;
-    if (goodix_enclave_extract_features (self->raw, GOODIX55A2_IMAGE_WIDTH,
-                                         GOODIX55A2_IMAGE_HEIGHT, feats,
-                                         &nfeats, &probe_error))
+    guint nfeats = 0;
+    GError *probe_error = NULL;
+    gboolean ok = FALSE;
+
+    if (img_data && img_len >= npix && npix > 0)
+      {
+        raw12 = g_new (guint16, npix);
+        for (gsize i = 0; i < npix; i++)
+          raw12[i] = (guint16) img_data[i] << 4;
+        ok = goodix_enclave_extract_features (raw12, image->width,
+                                              image->height, feats,
+                                              &nfeats, &probe_error);
+      }
+    if (ok && nfeats >= 4)
       {
         probe->count = nfeats;
         memcpy (probe->feats, feats, nfeats * sizeof (*feats));
@@ -1671,11 +1687,17 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
             probe->packed_len = g_bytes_get_size (packed);
             g_bytes_unref (packed);
           }
+        fp_dbg ("GF3206 enclave extracted %u features from %ux%u swipe",
+                nfeats, image->width, image->height);
       }
     else
       {
         /* A bad swipe must not abort the whole enroll: report a retry
          * so the user swipes again, mirroring the too-short path. */
+        if (probe_error)
+          fp_dbg ("GF3206 enclave extract failed: %s", probe_error->message);
+        else
+          fp_dbg ("GF3206 enclave too few features (%u < 4)", nfeats);
         g_clear_error (&probe_error);
         goodix_enclave_probe_free (probe);
         if (!self->deactivating)
