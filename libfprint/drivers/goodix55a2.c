@@ -70,6 +70,8 @@ struct _FpiDeviceGoodix55a2
   guint8         bulk_in;
   guint8         bulk_out;
   guint          open_recovery_attempts;
+  guint          scan_recovery_attempts;
+  gboolean       scan_recovery_pending;
   gboolean       deactivating;
   gboolean       scan_delayed;
   FpiImageDeviceState state;
@@ -202,6 +204,9 @@ static void release_interface (FpiDeviceGoodix55a2 *self,
 static void clear_swipe_frames (FpiDeviceGoodix55a2 *self);
 static void reset_usb_and_reopen (FpiDeviceGoodix55a2 *self,
                                   GError              *error);
+static void run_scan_recovery_after_deactivate (FpiDeviceGoodix55a2 *self);
+static void reset_usb_and_reopen_scan (FpiDeviceGoodix55a2 *self,
+                                       GError              *error);
 
 static GCancellable *
 transfer_cancellable (FpiDeviceGoodix55a2 *self)
@@ -1280,6 +1285,54 @@ reset_usb_and_reopen (FpiDeviceGoodix55a2 *self,
 }
 
 static void
+run_scan_recovery_after_deactivate (FpiDeviceGoodix55a2 *self)
+{
+  /* Called only after fpi_image_device_deactivate_complete() has made
+   * the device inactive. A fresh dev_open() is therefore legal here. */
+  g_clear_object (&self->io_cancellable);
+  self->led_active = FALSE;
+  self->led_started = FALSE;
+  self->led_sending = FALSE;
+  self->led_last_toggle = 0;
+  g_clear_pointer (&self->tls_session, goodix_tls_session_free);
+  explicit_bzero (self->tls_psk, sizeof (self->tls_psk));
+  explicit_bzero (self->expected_pmk_hash,
+                  sizeof (self->expected_pmk_hash));
+  self->psk_reset_active = FALSE;
+  self->calibration_valid = FALSE;
+  self->calibration_cached = FALSE;
+  self->calibration_index = 0;
+  self->calibration_attempts = 0;
+  g_byte_array_set_size (self->rx_buffer, 0);
+  g_clear_pointer (&self->last_replies, g_ptr_array_unref);
+  clear_swipe_frames (self);
+
+  if (!reset_usb_port (self, NULL))
+    fp_warn ("GF3206 USB reset during scan recovery failed");
+
+  dev_open (FP_IMAGE_DEVICE (self));
+}
+
+static void
+reset_usb_and_reopen_scan (FpiDeviceGoodix55a2 *self,
+                           GError              *error)
+{
+  /* A mid-scan USB failure invalidates the active TLS session and
+   * calibration. Report a retry and deactivate first; led_clear_complete
+   * runs the recovery only after deactivation has completed. */
+  self->scan_recovery_attempts++;
+  self->scan_recovery_pending = TRUE;
+  fp_warn ("GF3206 transient USB error during scan (%s); resetting port "
+           "and re-opening (attempt %u of %u)",
+           error->message, self->scan_recovery_attempts,
+           GOODIX55A2_SCAN_RECOVERY_MAX_ATTEMPTS);
+
+  fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                               FP_DEVICE_RETRY_GENERAL);
+  g_clear_error (&error);
+}
+
+static void
 release_interface (FpiDeviceGoodix55a2 *self,
                    GError             **error)
 {
@@ -1318,10 +1371,14 @@ open_complete (FpiSsm *ssm,
       g_clear_pointer (&self->tls_session, goodix_tls_session_free);
       release_interface (self, NULL);
     }
-  else
-    self->open_recovery_attempts = 0;
+    else
+      {
+        self->open_recovery_attempts = 0;
+        self->scan_recovery_attempts = 0;
+        self->scan_recovery_pending = FALSE;
+      }
 
-  fpi_image_device_open_complete (FP_IMAGE_DEVICE (self), error);
+    fpi_image_device_open_complete (FP_IMAGE_DEVICE (self), error);
 }
 
 static gboolean
@@ -1858,6 +1915,12 @@ led_clear_complete (FpiSsm *ssm,
   self->led_started = FALSE;
   self->led_active = FALSE;
   fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+
+  if (self->scan_recovery_pending)
+    {
+      self->scan_recovery_pending = FALSE;
+      run_scan_recovery_after_deactivate (self);
+    }
 }
 
 static void
@@ -1872,6 +1935,11 @@ clear_led_and_deactivate (FpDevice *device)
       self->led_sending = FALSE;
       self->led_started = FALSE;
       fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+      if (self->scan_recovery_pending)
+        {
+          self->scan_recovery_pending = FALSE;
+          run_scan_recovery_after_deactivate (self);
+        }
       return;
     }
 
@@ -1905,8 +1973,21 @@ scan_complete (FpiSsm *ssm,
       g_clear_error (&error);
       clear_led_and_deactivate (device);
     }
+  else if (error &&
+           goodix55a2_error_is_recoverable_usb (error) &&
+           self->scan_recovery_attempts <
+             GOODIX55A2_SCAN_RECOVERY_MAX_ATTEMPTS)
+    {
+      /* A USB error during capture does not necessarily mean the sensor
+       * is gone. Reset and re-open, then let the base report a retry;
+       * the user can swipe again after the session is rebuilt. */
+      reset_usb_and_reopen_scan (self, g_steal_pointer (&error));
+    }
   else if (error)
-    fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
+    {
+      self->scan_recovery_attempts = 0;
+      fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
+    }
   else if (self->state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_ON ||
            self->state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF ||
            self->state == FPI_IMAGE_DEVICE_STATE_CAPTURE)

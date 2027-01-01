@@ -28,6 +28,8 @@
 #define GOODIX55A2_CALIBRATION_VALIDATE_FRAMES 3
 #define GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS 2
 #define GOODIX55A2_OPEN_RECOVERY_DELAY_MS 250
+#define GOODIX55A2_SCAN_RECOVERY_MAX_ATTEMPTS 2
+#define GOODIX55A2_SCAN_RECOVERY_DELAY_MS 250
 
 /* The generic stitcher's cross-correlation collapses on the periodic ridge
  * pattern of this sensor. Following the proven goodix55x4 pipeline, each

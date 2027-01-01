@@ -1885,6 +1885,9 @@ test_recovery_constants (void)
    * by 250 ms, after a USB port reset. */
   g_assert_cmpuint (GOODIX55A2_OPEN_RECOVERY_MAX_ATTEMPTS, ==, 2);
   g_assert_cmpuint (GOODIX55A2_OPEN_RECOVERY_DELAY_MS, ==, 250);
+  /* Scan recovery uses the same bounded two-attempt policy. */
+  g_assert_cmpuint (GOODIX55A2_SCAN_RECOVERY_MAX_ATTEMPTS, ==, 2);
+  g_assert_cmpuint (GOODIX55A2_SCAN_RECOVERY_DELAY_MS, ==, 250);
 }
 
 int
