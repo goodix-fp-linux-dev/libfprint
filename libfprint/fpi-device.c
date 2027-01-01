@@ -432,6 +432,9 @@ fpi_device_get_udev_data (FpDevice *device, FpiDeviceUdevSubtypeFlags subtype)
     case FPI_DEVICE_UDEV_SUBTYPE_HIDRAW:
       return priv->udev_data.hidraw_path;
 
+    case FPI_DEVICE_UDEV_SUBTYPE_CHARDEV:
+      return priv->udev_data.chardev_path;
+
     case FPI_DEVICE_UDEV_SUBTYPE_SPIDEV:
       return priv->udev_data.spidev_path;
 
