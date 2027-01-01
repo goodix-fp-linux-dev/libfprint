@@ -166,6 +166,10 @@ if 'goodix5e0a' in drivers
     unit_tests += 'goodix-bestofn'
 endif
 
+if 'goodix5f10' in drivers
+    unit_tests += 'goodix5f10'
+endif
+
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',
@@ -266,6 +270,13 @@ foreach test_name: unit_tests
     endif
     if test_name == 'goodix-bestofn'
         test_extra_sources += '../libfprint/drivers/goodix-tls-bestofn.c'
+    endif
+    if test_name == 'goodix5f10'
+        test_extra_sources += '../libfprint/drivers/goodix5f10-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
     endif
     if test_name == 'goodix581a'
         test_extra_sources += '../libfprint/drivers/goodix581a-profile.c'
