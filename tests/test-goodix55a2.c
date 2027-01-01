@@ -1594,6 +1594,57 @@ test_55x4_config_and_constants (void)
   g_assert_cmpuint (goodix55x4_psk_0[31], ==, 0x61);
 }
 
+/* UNVALIDATED on hardware: pins that 27c6:5584 is claimed by
+ * goodix55x4 alongside 55b4/55a4 and shares the 55x4
+ * geometry/PSK profile (no 5584-specific constants exist). The
+ * claim rests on GuNanOvO/goodix-55x4-linux#5 (IdeaPad 530S-14IKB,
+ * enroll/verify/PAM with the original single-driver 55x4 code). */
+static void
+test_55x4_pid_5584_shared_profile (void)
+{
+  const FpIdEntry *entry;
+  guint found = 0;
+
+  g_assert_cmpuint (GOODIX55X4_VID, ==, 0x27c6);
+  g_assert_cmpuint (GOODIX55X4_PID_55B4, ==, 0x55b4);
+  g_assert_cmpuint (GOODIX55X4_PID_55A4, ==, 0x55a4);
+  g_assert_cmpuint (GOODIX55X4_PID_5584, ==, 0x5584);
+
+  for (entry = goodix55x4_id_table; entry->vid != 0 || entry->pid != 0; entry++)
+    {
+      g_assert_cmpuint (entry->vid, ==, GOODIX55X4_VID);
+      g_assert_true (entry->pid == GOODIX55X4_PID_55B4 ||
+                     entry->pid == GOODIX55X4_PID_55A4 ||
+                     entry->pid == GOODIX55X4_PID_5584);
+      found++;
+    }
+  g_assert_cmpuint (found, ==, 3);
+
+  /* Shared 55x4 geometry/PSK profile — a future 5584 fork must fail
+   * here instead of silently diverging. */
+  g_assert_cmpuint (GOODIX55X4_WIDTH, ==, 56);
+  g_assert_cmpuint (GOODIX55X4_HEIGHT, ==, 176);
+  g_assert_cmpuint (GOODIX55X4_FRAME_SIZE, ==, 56 * 176);
+  g_assert_cmpuint (GOODIX55X4_OUT_WIDTH, ==, 48);
+  g_assert_cmpuint (GOODIX55X4_OUT_HEIGHT, ==, 168);
+  g_assert_cmpuint (GOODIX55X4_RESET_NUMBER, ==, 1024);
+  g_assert_cmpuint (GOODIX55X4_PSK_FLAGS, ==, 0xbb020007u);
+  g_assert_cmpuint (GOODIX55X4_PSK_LEN, ==, 32);
+  g_assert_cmpuint (GOODIX55X4_CONFIG_LEN, ==, 256);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.width, ==, GOODIX55X4_WIDTH);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.height, ==, GOODIX55X4_HEIGHT);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.stripe_width, ==, 168);
+  g_assert_cmpuint (GOODIX55X4_GEOMETRY.stripe_height, ==, 48);
+  g_assert_cmpuint (goodix55x4_psk_0[0], ==, 0x81);
+  g_assert_cmpuint (goodix55x4_psk_0[31], ==, 0x61);
+  g_assert_cmpuint (goodix55x4_config[0], ==, 0x30);
+  g_assert_cmpuint (goodix55x4_config[255], ==, 0x58);
+
+  /* driver_sources registration is checked by the build itself: the
+   * libfprint library (and hence this build) links goodix55x4 only
+   * via the meson driver_sources entry for 'goodix55x4'. */
+}
+
 static void
 test_55x4_fdt_down_build (void)
 {
@@ -1972,6 +2023,8 @@ main (int argc, char *argv[])
                    test_55x4_config_and_constants);
   g_test_add_func ("/goodix55x4/fdt-down-build", test_55x4_fdt_down_build);
   g_test_add_func ("/goodix55x4/lsq-flat-field", test_55x4_lsq_flat_field);
+  g_test_add_func ("/goodix55x4/pid-5584-shared-profile",
+                   test_55x4_pid_5584_shared_profile);
   g_test_add_func ("/goodix55a2/geometry/flat-field-fit-exact",
                    test_geometry_flat_field_fit_exact);
   g_test_add_func ("/goodix55a2/geometry/flat-field-fit-residual",

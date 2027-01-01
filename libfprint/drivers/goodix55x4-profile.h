@@ -20,6 +20,21 @@
 #include <glib.h>
 
 #include "goodix-tls-image.h"
+#include "fpi-device.h"
+
+/* Claimed USB PIDs. 5584 is claimed by the same driver on the same
+ * 55x4 pipeline as 55b4/55a4: the original GuNanOvO driver used one
+ * driver for all three, confirmed on a Lenovo IdeaPad 530S-14IKB
+ * (GuNanOvO/goodix-55x4-linux#5). No separate geometry/PSK constants
+ * exist for 5584 — see the UNVALIDATED note below. */
+#define GOODIX55X4_VID           0x27c6u
+#define GOODIX55X4_PID_55B4      0x55b4u
+#define GOODIX55X4_PID_55A4      0x55a4u
+#define GOODIX55X4_PID_5584      0x5584u
+
+/* The driver's id_table, kept here (not static in goodix55x4.c) so
+ * the unit test can link the profile alone and assert the claim set. */
+extern const FpIdEntry goodix55x4_id_table[];
 
 #define GOODIX55X4_WIDTH        56
 #define GOODIX55X4_HEIGHT       176
@@ -54,6 +69,12 @@
 #define GOODIX55X4_CONFIG_LEN  256
 #define GOODIX55X4_RESET_NUMBER 1024
 #define GOODIX55X4_PSK_FLAGS   0xbb020007u
+
+/* UNVALIDATED ON HARDWARE: no 55x4/55b4/55a4 (and no 5584) device or
+ * capture is available in this tree. The 5584 claim relies on the
+ * GuNanOvO issue #5 report above (IdeaPad 530S-14IKB, enroll/verify/PAM);
+ * its geometry/PSK values are pinned to the shared 55x4 values by
+ * test_55x4_pid_5584_shared_profile, not by any hardware capture. */
 
 extern const GoodixTlsImageGeometry GOODIX55X4_GEOMETRY;
 extern const guint8 goodix55x4_psk_0[GOODIX55X4_PSK_LEN];

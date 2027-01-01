@@ -5,6 +5,16 @@
 
 #include "goodix55x4-profile.h"
 
+/* 27c6:5584 confirmed working with this driver on a Lenovo IdeaPad
+ * 530S-14IKB (GuNanOvO/goodix-55x4-linux#5: enroll, verify, PAM).
+ * Same 55x4 pipeline, no firmware or geometry difference reported. */
+const FpIdEntry goodix55x4_id_table[] = {
+  { .vid = GOODIX55X4_VID, .pid = GOODIX55X4_PID_55B4 },
+  { .vid = GOODIX55X4_VID, .pid = GOODIX55X4_PID_55A4 },
+  { .vid = GOODIX55X4_VID, .pid = GOODIX55X4_PID_5584 },
+  { .vid = 0, .pid = 0, .driver_data = 0 },
+};
+
 const GoodixTlsImageGeometry GOODIX55X4_GEOMETRY = {
   .packed_group_bytes = 6,
   .pixels_per_group = 4,

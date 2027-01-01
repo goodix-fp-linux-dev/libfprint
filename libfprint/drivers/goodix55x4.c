@@ -1501,15 +1501,8 @@ dev_change_state (FpImageDevice *device,
     }
 }
 
-static const FpIdEntry id_table[] = {
-  { .vid = 0x27c6, .pid = 0x55b4 },
-  { .vid = 0x27c6, .pid = 0x55a4 },
-  /* 27c6:5584 confirmed working with this driver on a Lenovo IdeaPad
-   * 530S-14IKB (GuNanOvO/goodix-55x4-linux#5: enroll, verify, PAM).
-   * Same 55x4 pipeline, no firmware or geometry difference reported. */
-  { .vid = 0x27c6, .pid = 0x5584 },
-  { .vid = 0, .pid = 0, .driver_data = 0 },
-};
+/* id_table lives in goodix55x4-profile.{h,c} (goodix55x4_id_table)
+ * so the unit test can assert the claim set, incl. 27c6:5584. */
 
 static void
 fpi_device_goodix55x4_init (FpiDeviceGoodix55x4 *self)
@@ -1549,7 +1542,7 @@ fpi_device_goodix55x4_class_init (FpiDeviceGoodix55x4Class *klass)
   device_class->id = FP_COMPONENT;
   device_class->full_name = "Goodix 27c6:55b4 / 27c6:55a4";
   device_class->type = FP_DEVICE_TYPE_USB;
-  device_class->id_table = id_table;
+  device_class->id_table = goodix55x4_id_table;
   device_class->nr_enroll_stages = 6;
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
   /* Fork value: the sensor is streamed continuously, so the modelled
