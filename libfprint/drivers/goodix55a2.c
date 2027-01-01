@@ -1679,7 +1679,7 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
         g_clear_error (&probe_error);
         goodix_enclave_probe_free (probe);
         if (!self->deactivating)
-          fpi_image_device_retry_scan (FP_DEVICE (self), FP_DEVICE_RETRY_TOO_SHORT);
+          fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self), FP_DEVICE_RETRY_TOO_SHORT);
         return;
       }
     fp_image_set_enclave_probe (image, probe);
