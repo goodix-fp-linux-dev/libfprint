@@ -77,6 +77,9 @@ struct _FpImage
 #ifdef HAVE_GOODIX_CHICAGO
   struct _GoodixChicagoProbe *chicago_probe;
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+  struct _GoodixEnclaveProbe *enclave_probe;
+#endif /* HAVE_GOODIX_ENCLAVE */
   guint      ref_count;
 };
 
@@ -105,3 +108,12 @@ void fp_image_set_chicago_probe (FpImage             *self,
                                 GoodixChicagoProbe *probe);
 GoodixChicagoProbe *fp_image_get_chicago_probe (FpImage *self);
 #endif /* HAVE_GOODIX_CHICAGO */
+
+#ifdef HAVE_GOODIX_ENCLAVE
+/* Prepared enclave probe for this image, set synchronously by the
+ * driver from its raw 12-bit frame. See goodix-enclave.h. */
+typedef struct _GoodixEnclaveProbe GoodixEnclaveProbe;
+void fp_image_set_enclave_probe (FpImage              *self,
+                                 GoodixEnclaveProbe  *probe);
+GoodixEnclaveProbe *fp_image_get_enclave_probe (FpImage *self);
+#endif /* HAVE_GOODIX_ENCLAVE */

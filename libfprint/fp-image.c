@@ -25,6 +25,9 @@
 #ifdef HAVE_GOODIX_CHICAGO
 #include "drivers/goodix-chicago/goodix-chicago.h"
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+#include "drivers/goodix-enclave/goodix-enclave.h"
+#endif /* HAVE_GOODIX_ENCLAVE */
 #include "fpi-log.h"
 
 #include <config.h>
@@ -73,6 +76,9 @@ fp_image_finalize (GObject *object)
 #ifdef HAVE_GOODIX_CHICAGO
   g_clear_pointer (&self->chicago_probe, goodix_chicago_probe_free);
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+  g_clear_pointer (&self->enclave_probe, goodix_enclave_probe_free);
+#endif /* HAVE_GOODIX_ENCLAVE */
 
   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
 }
@@ -537,6 +543,21 @@ fp_image_get_sigfm_info (FpImage *self)
   return self->sigfm_info;
 }
 #endif /* HAVE_SIGFM */
+
+#ifdef HAVE_GOODIX_ENCLAVE
+void
+fp_image_set_enclave_probe (FpImage *self, GoodixEnclaveProbe *probe)
+{
+  g_clear_pointer (&self->enclave_probe, goodix_enclave_probe_free);
+  self->enclave_probe = probe;
+}
+
+GoodixEnclaveProbe *
+fp_image_get_enclave_probe (FpImage *self)
+{
+  return self->enclave_probe;
+}
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 #ifdef HAVE_GOODIX_CHICAGO
 /* ChicagoHS: extraction runs synchronously in the driver's capture

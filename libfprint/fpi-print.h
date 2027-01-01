@@ -14,6 +14,7 @@ G_BEGIN_DECLS
  * @FPI_PRINT_NBIS: NBIS minutiae comparison
  * @FPI_PRINT_SIGFM: SIGFM minutiae comparison
  * @FPI_PRINT_CHICAGO: ChicagoHS minutiae comparison
+ * @FPI_PRINT_ENCLAVE: Goodix 55a2-family enclave matcher (UNVALIDATED)
  */
 typedef enum {
   FPI_PRINT_UNDEFINED = 0,
@@ -21,6 +22,7 @@ typedef enum {
   FPI_PRINT_NBIS,
   FPI_PRINT_SIGFM,
   FPI_PRINT_CHICAGO,
+  FPI_PRINT_ENCLAVE,
 } FpiPrintType;
 
 /**
@@ -65,6 +67,13 @@ FpiMatchResult fpi_print_chicago_match (FpPrint *template,
                                       gint     threshold,
                                       GError **error);
 #endif /* HAVE_GOODIX_CHICAGO */
+
+#ifdef HAVE_GOODIX_ENCLAVE
+FpiMatchResult fpi_print_enclave_match (FpPrint *template,
+                                      FpPrint *print,
+                                      gint     threshold,
+                                      GError **error);
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 /* Helpers to encode metadata into user ID strings. */
 gchar *  fpi_print_generate_user_id (FpPrint *print);

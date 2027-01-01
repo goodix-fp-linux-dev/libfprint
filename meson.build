@@ -206,6 +206,16 @@ if 'goodix5125' in drivers and get_option('goodix5125-matcher') == 'chicago' \
     libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
 endif
 
+# Goodix 55a2 enclave matcher (UNVALIDATED). Default: nbis.
+if 'goodix55a2' in drivers
+    _m55a2 = get_option('goodix55a2-matcher')
+    if _m55a2 == 'enclave'
+        libfprint_conf.set10('HAVE_GOODIX_ENCLAVE', true)
+    elif _m55a2 == 'chicago' and not get_option('sigfm').enabled()
+        libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
+    endif
+endif
+
 
 if drivers.length() == 0 or drivers[0] == ''
     error('Cannot build libfprint without drivers, please specify a valid value for the drivers option')

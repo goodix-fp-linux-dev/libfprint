@@ -32,6 +32,9 @@ libfprint_private_sources = [
     'drivers/goodix-chicago/goodix-chicago-runtime.c',
     'drivers/goodix-chicago/goodix-chicago-template.c',
     'drivers/goodix-chicago/goodix-crc.c',
+    # Goodix 55a2-family enclave matcher (UNVALIDATED clean-room RE).
+    # Compiled always; driver/print integration gated by HAVE_GOODIX_ENCLAVE.
+    'drivers/goodix-enclave/goodix-enclave.c',
 ]
 
 libfprint_public_headers = [

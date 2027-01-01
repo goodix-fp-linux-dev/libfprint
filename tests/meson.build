@@ -178,6 +178,7 @@ endif
 # unconditionally; only the goodix5125 driver integration is gated
 # by -Dgoodix5125-matcher=chicago.
 unit_tests += 'goodix-chicago'
+unit_tests += 'goodix-enclave'
 
 if 'virtual_image' in drivers
     unit_tests += [
@@ -326,6 +327,9 @@ foreach test_name: unit_tests
         test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
         test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix-enclave'
+        test_extra_sources += '../libfprint/drivers/goodix-enclave/goodix-enclave.c'
     endif
     if test_name == 'goodix-chicago'
         test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago.c'

@@ -247,6 +247,13 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   priv = fp_image_device_get_instance_private (FP_IMAGE_DEVICE (device));
   priv->minutiae_scan_active = FALSE;
 
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (priv->algorithm == FPI_PRINT_ENCLAVE)
+    {
+      /* No async extraction ran for enclave; skip the finish call. */
+      goto chicago_done;
+    }
+#endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
   if (priv->algorithm == FPI_PRINT_CHICAGO)
     {
@@ -337,6 +344,11 @@ chicago_done:
             result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+          if (priv->algorithm == FPI_PRINT_ENCLAVE)
+            result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
           if (priv->algorithm == FPI_PRINT_CHICAGO)
             result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
@@ -369,6 +381,11 @@ chicago_done:
             match_result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+          if (priv->algorithm == FPI_PRINT_ENCLAVE)
+            match_result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
           if (priv->algorithm == FPI_PRINT_CHICAGO)
             match_result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
@@ -537,6 +554,15 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
     }
   else
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (priv->algorithm == FPI_PRINT_ENCLAVE)
+    {
+      /* Enclave extraction already ran synchronously in the driver's
+       * capture path (raw 12-bit frame); no async extraction here. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image), NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
   if (priv->algorithm == FPI_PRINT_CHICAGO)
     {

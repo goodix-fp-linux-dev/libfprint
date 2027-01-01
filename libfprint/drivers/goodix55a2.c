@@ -22,6 +22,9 @@
 #include "goodix-tls-session.h"
 #include "goodix-tls-config.h"
 #include "goodix-tls-nngate.h"
+#ifdef HAVE_GOODIX_ENCLAVE
+#include "goodix-enclave/goodix-enclave.h"
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -116,6 +119,9 @@ struct _FpiDeviceGoodix55a2
   guint          swipe_raw_count;
   guint8         last_stripe[GOODIX55A2_STRIPE_PIXELS];
   gboolean       have_last_stripe;
+#ifdef HAVE_GOODIX_ENCLAVE
+  GoodixEnclaveTemplate *enclave_gallery;
+#endif /* HAVE_GOODIX_ENCLAVE */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
@@ -1638,6 +1644,37 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
 
   fp_dbg ("GF3206 assembled %u frames into %ux%u",
           frame_count, image->width, image->height);
+#ifdef HAVE_GOODIX_ENCLAVE
+  {
+    /* UNVALIDATED enclave path: extract from the raw 12-bit frame of the
+     * last stripe; the assembled image carries the probe for matching. */
+    GoodixEnclaveProbe *probe = goodix_enclave_probe_new ();
+    GoodixEnclaveFeature feats[GOODIX_ENCLAVE_MAX_FEATURES];
+    guint nfeats = 0; GError *probe_error = NULL;
+    if (goodix_enclave_extract_features (self->raw, GOODIX55A2_IMAGE_WIDTH,
+                                         GOODIX55A2_IMAGE_HEIGHT, feats,
+                                         &nfeats, &probe_error))
+      {
+        probe->count = nfeats;
+        memcpy (probe->feats, feats, nfeats * sizeof (*feats));
+        GoodixEnclaveTemplate *tpl =
+          goodix_enclave_template_from_features (feats, nfeats);
+        GBytes *packed = goodix_enclave_template_pack (tpl, NULL);
+        goodix_enclave_template_free (tpl);
+        if (packed)
+          {
+            probe->packed_template = g_malloc (g_bytes_get_size (packed));
+            memcpy (probe->packed_template, g_bytes_get_data (packed, NULL),
+                    g_bytes_get_size (packed));
+            probe->packed_len = g_bytes_get_size (packed);
+            g_bytes_unref (packed);
+          }
+      }
+    else
+      g_clear_error (&probe_error);
+    fp_image_set_enclave_probe (image, probe);
+  }
+#endif /* HAVE_GOODIX_ENCLAVE */
   goodix55a2_debug_dump_image (image);
   image->ppmm = GOODIX55A2_PPMM;
   image->flags |= FPI_IMAGE_PARTIAL;
@@ -2151,6 +2188,9 @@ fpi_device_goodix55a2_finalize (GObject *object)
   g_clear_pointer (&self->calibration_frames, g_free);
   g_clear_pointer (&self->baseline, g_free);
   g_clear_pointer (&self->kr_q13, g_free);
+#ifdef HAVE_GOODIX_ENCLAVE
+  g_clear_pointer (&self->enclave_gallery, goodix_enclave_template_free);
+#endif /* HAVE_GOODIX_ENCLAVE */
   g_clear_pointer (&self->raw, g_free);
   g_clear_pointer (&self->corrected, g_free);
   clear_swipe_frames (self);
@@ -2188,6 +2228,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
    * (27/28) working while rejecting the 24 borderline false match. The
    * sibling Goodix TLS driver goodix511 uses 24 for this sensor family. */
   image_class->bz3_threshold = 26;
+#ifdef HAVE_GOODIX_ENCLAVE
+  /* UNVALIDATED: enclave enroll accumulates 12-16 frames. */
+  image_class->algorithm = FPI_PRINT_ENCLAVE;
+  device_class->nr_enroll_stages = GOODIX_ENCLAVE_ENROLL_MIN_FRAMES;
+#endif /* HAVE_GOODIX_ENCLAVE */
   image_class->img_open = dev_open;
   image_class->img_close = dev_close;
   image_class->activate = dev_activate;

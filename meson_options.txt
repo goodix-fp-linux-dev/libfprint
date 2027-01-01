@@ -36,6 +36,11 @@ option('sigfm',
        type: 'feature',
        value: 'disabled')
 
+option('goodix55a2-matcher',
+       description: 'Matcher for goodix55a2: "nbis" (default), "chicago" (shared ChicagoHS matcher) or "enclave" (55a2 enclave matcher, UNVALIDATED)',
+       type: 'string',
+       value: 'nbis')
+
 option('goodix5125-matcher',
        description: 'Matcher for goodix5125 when SIGFM is disabled: "chicago" (shared ChicagoHS matcher, UNVALIDATED) or "nbis" (default)',
        type: 'string',

@@ -32,6 +32,9 @@
 #ifdef HAVE_GOODIX_CHICAGO
 #include "drivers/goodix-chicago/goodix-chicago.h"
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+#include "drivers/goodix-enclave/goodix-enclave.h"
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 /**
  * SECTION: fpi-print
@@ -56,7 +59,11 @@ fpi_print_add_print (FpPrint *print, FpPrint *add)
 {
   g_return_if_fail (print->type == FPI_PRINT_NBIS ||
                     print->type == FPI_PRINT_SIGFM ||
-                    print->type == FPI_PRINT_CHICAGO);
+                    print->type == FPI_PRINT_CHICAGO ||
+#ifdef HAVE_GOODIX_ENCLAVE
+                    print->type == FPI_PRINT_ENCLAVE ||
+#endif
+                    FALSE);
   g_return_if_fail (add->type == print->type);
   g_return_if_fail (add->prints->len > 0);
 
@@ -100,21 +107,33 @@ fpi_print_set_type (FpPrint     *print,
 
   print->type = type;
   if (print->type == FPI_PRINT_NBIS || print->type == FPI_PRINT_SIGFM ||
-      print->type == FPI_PRINT_CHICAGO)
+      print->type == FPI_PRINT_CHICAGO ||
+#ifdef HAVE_GOODIX_ENCLAVE
+      print->type == FPI_PRINT_ENCLAVE)
+#else
+      FALSE)
+#endif
     {
       g_assert_null (print->prints);
-#ifdef HAVE_SIGFM
+#if defined(HAVE_SIGFM) && defined(HAVE_GOODIX_ENCLAVE)
       print->prints = g_ptr_array_new_with_free_func (
-        print->type == FPI_PRINT_NBIS ? g_free :
-        print->type == FPI_PRINT_CHICAGO ? (void (*)(void *)) g_bytes_unref :
-        (void (*)(void *)) sigfm_free_info);
+        (print->type == FPI_PRINT_NBIS) ? g_free :
+        ((print->type == FPI_PRINT_CHICAGO || print->type == FPI_PRINT_ENCLAVE) ?
+          (void (*)(void *)) g_bytes_unref : (void (*)(void *)) sigfm_free_info));
+#elif defined(HAVE_GOODIX_ENCLAVE)
+      print->prints = g_ptr_array_new_with_free_func (
+        (print->type == FPI_PRINT_CHICAGO || print->type == FPI_PRINT_ENCLAVE) ?
+          (void (*)(void *)) g_bytes_unref : g_free);
 #elif defined(HAVE_GOODIX_CHICAGO)
       print->prints = g_ptr_array_new_with_free_func (
         print->type == FPI_PRINT_CHICAGO ? (void (*)(void *)) g_bytes_unref :
         g_free);
+#elif defined(HAVE_SIGFM)
+      print->prints = g_ptr_array_new_with_free_func (
+        print->type == FPI_PRINT_NBIS ? g_free : (void (*)(void *)) sigfm_free_info);
 #else
       print->prints = g_ptr_array_new_with_free_func (g_free);
-#endif /* HAVE_GOODIX_CHICAGO */
+#endif
     }
   g_object_notify (G_OBJECT (print), "fpi-type");
 }
@@ -201,7 +220,11 @@ fpi_print_add_from_image (FpPrint *print,
   struct xyt_struct *xyt;
 
   if ((print->type != FPI_PRINT_NBIS && print->type != FPI_PRINT_SIGFM &&
-       print->type != FPI_PRINT_CHICAGO) ||
+       print->type != FPI_PRINT_CHICAGO
+#ifdef HAVE_GOODIX_ENCLAVE
+       && print->type != FPI_PRINT_ENCLAVE
+#endif
+       ) ||
       !image)
     {
       g_set_error (error,
@@ -227,6 +250,22 @@ fpi_print_add_from_image (FpPrint *print,
       goto done;
     }
 #endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (print->type == FPI_PRINT_ENCLAVE)
+    {
+      GoodixEnclaveProbe *probe = fp_image_get_enclave_probe (image);
+      g_autoptr(GBytes) packed = NULL;
+      if (!probe || probe->packed_template == NULL)
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                       "No enclave probe found in image or not yet extracted!");
+          return FALSE;
+        }
+      packed = g_bytes_new (probe->packed_template, probe->packed_len);
+      g_ptr_array_add (print->prints, g_bytes_ref (packed));
+      goto done;
+    }
+#endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
   if (print->type == FPI_PRINT_CHICAGO)
     {
@@ -453,6 +492,48 @@ fpi_print_chicago_match (FpPrint *template, FpPrint *print,
   return FPI_MATCH_FAIL;
 }
 #endif /* HAVE_GOODIX_CHICAGO */
+
+
+#ifdef HAVE_GOODIX_ENCLAVE
+/* UNVALIDATED enclave matcher dispatch. */
+FpiMatchResult
+fpi_print_enclave_match (FpPrint *template, FpPrint *print,
+                         gint     threshold, GError **error)
+{
+  (void) threshold;
+  if (template->type != FPI_PRINT_ENCLAVE || print->type != FPI_PRINT_ENCLAVE)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                         "It is only possible to match enclave type print data");
+      return FPI_MATCH_ERROR;
+    }
+  if (print->prints->len != 1)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                         "New print contains more than one print!");
+      return FPI_MATCH_ERROR;
+    }
+  for (guint i = 0; i < template->prints->len; i++)
+    {
+      GBytes *tb = g_ptr_array_index (template->prints, i);
+      GoodixEnclaveTemplate *tpl = goodix_enclave_template_unpack (tb, error);
+      if (!tpl) return FPI_MATCH_ERROR;
+      GBytes *pb = g_ptr_array_index (print->prints, 0);
+      GoodixEnclaveTemplate *probe_tpl = goodix_enclave_template_unpack (pb, error);
+      if (!probe_tpl) { goodix_enclave_template_free (tpl); return FPI_MATCH_ERROR; }
+      guint probe_count = 0;
+      const GoodixEnclaveFeature *probe_feats =
+        goodix_enclave_template_features (probe_tpl, &probe_count);
+      gdouble score = goodix_enclave_match_features (tpl, probe_feats, probe_count);
+      goodix_enclave_template_free (tpl);
+      goodix_enclave_template_free (probe_tpl);
+      fp_dbg ("enclave score %f", score);
+      if (score >= GOODIX_ENCLAVE_ACCEPT_THRESHOLD)
+        return FPI_MATCH_SUCCESS;
+    }
+  return FPI_MATCH_FAIL;
+}
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 /**
  * fpi_print_generate_user_id:
