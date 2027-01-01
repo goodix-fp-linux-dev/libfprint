@@ -137,6 +137,15 @@ fp_image_device_change_state (FpImageDevice *self, FpiImageDeviceState state)
     g_warning ("Internal state machine issue: transition from %s to %s should not happen!",
                prev_state_str, state_str);
 
+  /* Once deactivating, only the DEACTIVATING -> INACTIVE transition
+   * (via fpi_image_device_deactivate_complete) is valid. Late
+   * finger-status reports from a still-running scan must not move
+   * the state out of DEACTIVATING, or deactivate_complete's state
+   * assertion fires and the device stays claimed. */
+  if (priv->state == FPI_IMAGE_DEVICE_STATE_DEACTIVATING &&
+      state != FPI_IMAGE_DEVICE_STATE_INACTIVE)
+    return;
+
   priv->state = state;
   g_object_notify (G_OBJECT (self), "fpi-image-device-state");
   g_signal_emit_by_name (self, "fpi-image-device-state-changed", priv->state);
