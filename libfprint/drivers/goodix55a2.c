@@ -2140,6 +2140,15 @@ dev_change_state (FpImageDevice *device,
 {
   FpiDeviceGoodix55a2 *self = FPI_DEVICE_GOODIX55A2 (device);
 
+  /* Ignore finger-status transitions while deactivating: the base has
+   * already moved to DEACTIVATING and a late AWAIT_FINGER_OFF report
+   * from the scan loop would hit the invalid DEACTIVATING ->
+   * AWAIT_FINGER_OFF transition and abort deactivate_complete. */
+  if (self->deactivating &&
+      state != FPI_IMAGE_DEVICE_STATE_DEACTIVATING &&
+      state != FPI_IMAGE_DEVICE_STATE_INACTIVE)
+    return;
+
   self->state = state;
   switch (state)
     {
