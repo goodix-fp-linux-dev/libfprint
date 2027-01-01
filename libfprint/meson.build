@@ -145,6 +145,11 @@ driver_sources = {
           'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
           'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c',
           'drivers/goodix-tls-nngate.c' ],
+    'goodix5125' :
+        [ 'drivers/goodix5125.c', 'drivers/goodix5125-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
     'goodix55x4' :
         [ 'drivers/goodix55x4.c', 'drivers/goodix55x4-profile.c',
           'drivers/goodix-tls-proto.c',
