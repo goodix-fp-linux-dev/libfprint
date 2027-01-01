@@ -76,6 +76,7 @@ struct _FpiDeviceGoodix55a2
   guint          scan_recovery_attempts;
   gboolean       scan_recovery_pending;
   gboolean       deactivating;
+  gboolean       deactivate_completed;
   gboolean       scan_delayed;
   FpiImageDeviceState state;
   FpiSsm        *scan_ssm;
@@ -1951,6 +1952,9 @@ led_clear_complete (FpiSsm *ssm,
   self->led_sending = FALSE;
   self->led_started = FALSE;
   self->led_active = FALSE;
+  if (self->deactivate_completed)
+    return;
+  self->deactivate_completed = TRUE;
   fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
 
   if (self->scan_recovery_pending)
@@ -1967,10 +1971,13 @@ clear_led_and_deactivate (FpDevice *device)
   FpiSsm *ssm;
 
   self->led_active = FALSE;
+  if (self->deactivate_completed)
+    return;
   if (!self->led_available || !self->led_orange)
     {
       self->led_sending = FALSE;
       self->led_started = FALSE;
+      self->deactivate_completed = TRUE;
       fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
       if (self->scan_recovery_pending)
         {
@@ -2058,6 +2065,7 @@ dev_activate (FpImageDevice *device)
     }
 
   self->deactivating = FALSE;
+  self->deactivate_completed = FALSE;
   self->led_active = TRUE;
   self->led_started = FALSE;
   self->led_orange = FALSE;
