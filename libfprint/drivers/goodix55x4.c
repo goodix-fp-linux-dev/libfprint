@@ -1,5 +1,5 @@
 /*
- * Goodix 27c6:55b4 / 27c6:55a4 (55x4 family) driver.
+ * Goodix 27c6:55b4 / 27c6:55a4 / 27c6:5584 (55x4 family) driver.
  *
  * Port of the community goodixtls55x4 driver onto the shared
  * goodix-tls-* cores (proto, psk, session, config, image). The open
@@ -1504,6 +1504,10 @@ dev_change_state (FpImageDevice *device,
 static const FpIdEntry id_table[] = {
   { .vid = 0x27c6, .pid = 0x55b4 },
   { .vid = 0x27c6, .pid = 0x55a4 },
+  /* 27c6:5584 confirmed working with this driver on a Lenovo IdeaPad
+   * 530S-14IKB (GuNanOvO/goodix-55x4-linux#5: enroll, verify, PAM).
+   * Same 55x4 pipeline, no firmware or geometry difference reported. */
+  { .vid = 0x27c6, .pid = 0x5584 },
   { .vid = 0, .pid = 0, .driver_data = 0 },
 };
 
