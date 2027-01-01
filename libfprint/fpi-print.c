@@ -31,6 +31,8 @@
 #include "fpi-compat.h"
 #ifdef HAVE_GOODIX_CHICAGO
 #include "drivers/goodix-chicago/goodix-chicago.h"
+#include "drivers/goodix-chicago/goodix-chicago-match.h"
+#include "drivers/goodix-chicago/goodix-chicago-runtime.h"
 #endif /* HAVE_GOODIX_CHICAGO */
 #ifdef HAVE_GOODIX_ENCLAVE
 #include "drivers/goodix-enclave/goodix-enclave.h"
@@ -484,13 +486,40 @@ fpi_print_chicago_match (FpPrint *template, FpPrint *print,
       const guint8 *data = g_bytes_get_data (gallery_bytes, NULL);
       gsize size = g_bytes_get_size (gallery_bytes);
       GoodixChicagoEnrollment *gallery = NULL;
-      GoodixChicagoProbe *probe = g_ptr_array_index (print->prints, 0);
+      GoodixChicagoEnrollment *probe_enrollment = NULL;
+      GoodixChicagoSubtemplateView probe_view;
       gdouble score;
 
       gallery = goodix_chicago_enrollment_unpack (data, size, error);
       if (!gallery)
         return FPI_MATCH_ERROR;
-      score = goodix_chicago_match (gallery, probe, error);
+      /* The probe print is stored as a packed single-subtemplate
+       * enrollment (see fpi_print_add_from_image), not a live
+       * GoodixChicagoProbe. Unpack it and score gallery-vs-view. */
+      {
+        GBytes *probe_bytes = g_ptr_array_index (print->prints, 0);
+        const guint8 *pdata = g_bytes_get_data (probe_bytes, NULL);
+        gsize psize = g_bytes_get_size (probe_bytes);
+        probe_enrollment = goodix_chicago_enrollment_unpack (pdata, psize, error);
+        if (!probe_enrollment)
+          {
+            goodix_chicago_enrollment_free (gallery);
+            return FPI_MATCH_ERROR;
+          }
+        if (!goodix_chicago_enrollment_get_subtemplate (probe_enrollment, 0,
+                                                        &probe_view))
+          {
+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "goodix-chicago: probe enrollment has no subtemplate");
+            goodix_chicago_enrollment_free (probe_enrollment);
+            goodix_chicago_enrollment_free (gallery);
+            return FPI_MATCH_ERROR;
+          }
+      }
+      score = goodix_chicago_match_score_template_type24 (
+        gallery, &probe_view, GOODIX_CHICAGO_RUNTIME_SELECTOR_THRESHOLD);
+      score = score > 0 ? (gdouble) score / 100.0 : 0.0;
+      goodix_chicago_enrollment_free (probe_enrollment);
       goodix_chicago_enrollment_free (gallery);
       if (score < 0.0)
         return FPI_MATCH_ERROR;

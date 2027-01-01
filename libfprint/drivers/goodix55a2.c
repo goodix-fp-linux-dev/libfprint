@@ -1673,7 +1673,15 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
           }
       }
     else
-      g_clear_error (&probe_error);
+      {
+        /* A bad swipe must not abort the whole enroll: report a retry
+         * so the user swipes again, mirroring the too-short path. */
+        g_clear_error (&probe_error);
+        goodix_enclave_probe_free (probe);
+        if (!self->deactivating)
+          fpi_image_device_retry_scan (FP_DEVICE (self), FP_DEVICE_RETRY_TOO_SHORT);
+        return;
+      }
     fp_image_set_enclave_probe (image, probe);
   }
 #endif /* HAVE_GOODIX_ENCLAVE */

@@ -1551,12 +1551,18 @@ scan_complete (FpiSsm *ssm, FpDevice *device, GError *error)
   if (error)
     {
       fp_err ("5e0a scan failed: %s", error->message);
-      fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
-      fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+      if (self->deactivating)
+        {
+          fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+          fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+        }
+      else
+        fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
       return;
     }
   fp_dbg ("finished scan stage");
-  fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
+  if (self->deactivating)
+    fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), NULL);
 }
 
 static void

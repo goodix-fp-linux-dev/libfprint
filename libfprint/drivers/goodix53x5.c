@@ -1666,6 +1666,12 @@ goodix53x5_start_capture_ssm (FpImageDevice *dev)
   FpiDeviceGoodix53x5 *self = FPI_DEVICE_GOODIX53X5 (dev);
   FpiSsm *ssm;
 
+  /* Re-entrant finger-status reports must not overwrite self->ssm
+   * while a capture SSM is still running; the reply callbacks would
+   * then complete the wrong machine. */
+  if (self->ssm || self->deactivating)
+    return;
+
   ssm = fpi_ssm_new (FP_DEVICE (dev), capture_ssm_state, CAPTURE_NUM_STATES);
   self->ssm = ssm;
   fpi_ssm_start (ssm, capture_ssm_done);

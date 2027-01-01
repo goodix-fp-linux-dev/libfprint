@@ -558,10 +558,18 @@ goodix_enclave_template_unpack (GBytes *bytes, GError **error)
     if (d[pos] == 0x96) {
       guint start = pos + 1;
       guint p = start;
-      while (p < len - 4 && d[p] != 0x93) p += 56;
+      while (p + 1 < len - 4 && d[p] != 0x93) p += 56;
+      if (p >= len - 4) {
+        /* No 0x93 terminator: clamp to the CRC boundary and only copy
+         * complete 56-byte records. */
+        p = len - 4;
+      }
       guint n = (p - start) / 56;
+      if (n > 0 && (guint64)n * sizeof (GoodixEnclaveFeature) > (len - 4) - start)
+        n = ((len - 4) - start) / 56;
       tpl->subs[si] = g_new0 (GoodixEnclaveFeature, n ? n : 1);
-      memcpy (tpl->subs[si], d + start, n * sizeof (GoodixEnclaveFeature));
+      if (n > 0)
+        memcpy (tpl->subs[si], d + start, n * sizeof (GoodixEnclaveFeature));
       tpl->sub_counts[si] = n;
       si++; pos = p + 5;
     } else pos += 5;

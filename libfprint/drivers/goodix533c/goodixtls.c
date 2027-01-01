@@ -150,6 +150,11 @@ goodix_tls_init_serve (void *me)
 gboolean
 goodix_tls_server_deinit (GoodixTlsServer *self, GError **error)
 {
+  /* Join the serve thread first: it may still be inside SSL_accept /
+   * SSL_read on self->ssl_layer, self->ssl_ctx, and the fds. Freeing
+   * those before the join is a use-after-free. */
+  pthread_join (self->serve_thread, NULL);
+
   SSL_shutdown (self->ssl_layer);
   SSL_free (self->ssl_layer);
 
@@ -157,7 +162,6 @@ goodix_tls_server_deinit (GoodixTlsServer *self, GError **error)
   close (self->sock_fd);
 
   SSL_CTX_free (self->ssl_ctx);
-  pthread_join (self->serve_thread, NULL);
 
   return TRUE;
 }

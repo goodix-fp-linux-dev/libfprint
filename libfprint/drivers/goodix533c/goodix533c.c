@@ -505,7 +505,13 @@ send_protocol (FpDevice *dev, guint8 cmd, const guint8 *payload,
 
   if (self->ack_pending || self->reply_pending)
     {
+      /* Do not silently drop: the caller SSM would wait forever for a
+       * reply that will never be delivered. Report BUSY via callback. */
       fp_warn ("A command is already running: 0x%02x", self->cmd);
+      g_set_error (&error, G_IO_ERROR, G_IO_ERROR_BUSY,
+                  "Cannot run command 0x%02x: command 0x%02x still in flight",
+                  cmd, self->cmd);
+      callback (dev, NULL, 0, user_data, error);
       return;
     }
 
@@ -869,6 +875,18 @@ await_raw_pack (FpDevice *dev, Goodix533cCmdCallback callback,
                gpointer user_data)
 {
   FpiDeviceGoodix533c *self = FPI_DEVICE_GOODIX533C (dev);
+
+  if (self->ack_pending || self->reply_pending)
+    {
+      GError *error = NULL;
+
+      fp_warn ("A command is already running: 0x%02x", self->cmd);
+      g_set_error (&error, G_IO_ERROR, G_IO_ERROR_BUSY,
+                  "Cannot await raw pack: command 0x%02x still in flight",
+                  self->cmd);
+      callback (dev, NULL, 0, user_data, error);
+      return;
+    }
 
   self->callback = callback;
   self->user_data = user_data;

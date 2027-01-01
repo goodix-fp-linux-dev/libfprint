@@ -1134,6 +1134,7 @@ dev_activate (FpImageDevice *device)
                                   "581a device is not open"));
       return;
     }
+  self->deactivating = FALSE;
   self->activate_retries = 0;
   self->spi_reset_retries = 0;
   self->psk_mismatch = FALSE;
@@ -1593,8 +1594,13 @@ scan_complete (FpiSsm *ssm, FpDevice *device, GError *error)
     fp_err ("581a scan failed: %s (code: %d)", error->message, error->code);
   else
     fp_dbg ("581a scan cycle successfully finished");
-  fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
-  fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+  if (self->deactivating)
+    {
+      fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+      fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+    }
+  else if (error)
+    fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
 }
 
 static void

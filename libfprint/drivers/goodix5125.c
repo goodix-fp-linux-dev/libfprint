@@ -1133,8 +1133,13 @@ scan_complete (FpiSsm *ssm, FpDevice *device, GError *error)
   self->scan_ssm = NULL;
   if (error)
     fp_err ("5125 scan failed: %s", error->message);
-  fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
-  fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+  if (self->deactivating)
+    {
+      fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+      fpi_image_device_deactivate_complete (FP_IMAGE_DEVICE (self), error);
+    }
+  else if (error)
+    fpi_image_device_session_error (FP_IMAGE_DEVICE (self), error);
 }
 
 static void

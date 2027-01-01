@@ -385,6 +385,17 @@ chicago_done:
           FpPrint *template = g_ptr_array_index (templates, i);
           FpiMatchResult match_result;
 
+          /* Skip templates of a different print type (mixed store after
+           * switching matchers) instead of aborting the whole identify
+           * on the first type-mismatch error. */
+          {
+            FpiPrintType template_type;
+
+            g_object_get (template, "fpi-type", &template_type, NULL);
+            if (template_type != priv->algorithm)
+              continue;
+          }
+
 #ifdef HAVE_SIGFM
           if (priv->algorithm == FPI_PRINT_SIGFM)
             match_result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
