@@ -177,6 +177,12 @@ if 'virtual_image' in drivers
     ]
 endif
 
+if 'goodix53xd' in drivers
+    unit_tests += [
+        'goodix53xd',
+    ]
+endif
+
 if 'goodix511' in drivers
     unit_tests += [
         'goodix511',
@@ -244,6 +250,14 @@ foreach test_name: unit_tests
 
         # Verbatim community goodixtls framing encoder for equivalence KATs.
         test_extra_sources += 'goodix_proto_ref.c'
+    endif
+    if test_name == 'goodix53xd'
+        test_extra_sources += '../libfprint/drivers/goodix53xd-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix53xd_match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
     endif
     if test_name == 'goodix511'
         test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
