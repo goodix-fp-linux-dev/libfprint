@@ -84,6 +84,16 @@ fpi_print_add_print (FpPrint *print, FpPrint *add)
     }
   else
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (print->type == FPI_PRINT_ENCLAVE)
+    {
+      GBytes *src = g_ptr_array_index (add->prints, 0);
+      g_ptr_array_add (print->prints,
+                       g_bytes_new (g_bytes_get_data (src, NULL),
+                                    g_bytes_get_size (src)));
+    }
+  else
+#endif /* HAVE_GOODIX_ENCLAVE */
     g_ptr_array_add (print->prints,
                      g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
 }
