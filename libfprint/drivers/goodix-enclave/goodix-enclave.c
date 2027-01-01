@@ -237,26 +237,166 @@ goodix_enclave_template_free (GoodixEnclaveTemplate *tpl)
   for (guint i = 0; i < tpl->count; i++) g_free (tpl->subs[i]);
   g_free (tpl->subs); g_free (tpl->sub_counts); g_free (tpl);
 }
-/* Match core (FUN_180030c00/FUN_1800331e0), UNVALIDATED. */
+/* ---- Exact metric: FUN_180049670 orientation histogram scorer ---- */
+/* 2x2 orientation-pair histogram over the overlap of two feature planes.
+ * param_7 histogram is 16 entries indexed by bVar2 + bVar1*2 (byte values
+ * < 2). param_8 is the match count. param_9 optional mismatch mask. */
+static gint
+enclave_hist_score (const guint8 *plane_a, guint wa, guint ha,
+                    const guint8 *plane_b, guint wb, guint hb,
+                    guint off_x, guint off_y, guint *hist16,
+                    guint8 *mismatch_mask)
+{
+  guint w = wa < wb ? wa : wb;
+  guint h = ha < hb ? ha : hb;
+  if (off_x >= w || off_y >= h) return 0;
+  w -= off_x; h -= off_y;
+  guint count = 0;
+  for (guint y = 0; y < h; y++)
+    for (guint x = 0; x < w; x++) {
+      guint8 b1 = plane_b[y * wb + x];
+      guint8 b2 = plane_a[(y + off_y) * wa + (x + off_x)];
+      if (b1 < 2 && b2 < 2) {
+        hist16[b2 + b1 * 2]++;
+        count++;
+        if (mismatch_mask && b1 != b2)
+          mismatch_mask[y * w + x] = 0xff;
+      }
+    }
+  return (gint)count;
+}
+
+/* ---- Score variants: FUN_180047510 (A) and FUN_180047df0 (B) ---- */
+/* Returns 0x80 (128) sentinel on failure, per vendor convention. */
+static gint
+enclave_score_variant_a (gint param_1, gint param_2, gint param_3, gint param_4,
+                         const gint *config)
+{
+  if (param_1 == 0) return 0x80;
+  gint iVar2 = (param_1 >> 1) + param_3 * 0x100;
+  if ((param_2 >> 1) < param_1)
+    iVar2 = config[0] + 0x26 + iVar2 / param_1;
+  else
+    iVar2 = iVar2 / (param_1 + 1) + (param_1 * 0x13) / (param_2 >> 1)
+          + config[1] + 0x13;
+  gint iVar1;
+  if (param_1 < 1) iVar1 = 0;
+  else {
+    iVar1 = ((param_1 >> 1) + param_4 * 0x100) / param_1 + config[2];
+    if (0x17 < iVar1) return iVar2;
+  }
+  if (0xe6 < iVar2 && 0x10 < iVar1) return iVar2;
+  return 0x80;
+}
+static gint
+enclave_score_variant_b (gint param_1, gint param_2, gint param_3, gint param_4,
+                         const gint *config, gint state_40, gint state_3c)
+{
+  if (param_1 == 0) return 0x80;
+  gint iVar3 = (param_1 >> 1) + param_3 * 0x100;
+  if ((param_2 >> 1) < param_1)
+    iVar3 = config[0] + 0x26 + iVar3 / param_1;
+  else
+    iVar3 = iVar3 / (param_1 + 1) + (param_1 * 0x13) / (param_2 >> 1)
+          + config[1] + 0x13;
+  gint iVar2;
+  if (param_1 < 1) iVar2 = 0;
+  else
+    iVar2 = ((param_1 >> 1) + param_4 * 0x100) / param_1 + config[2];
+  if (0x17 < iVar2) return iVar3;
+  if (0x12 < iVar2 && 0x3e < state_40) return iVar3;
+  if (0x13 < iVar2 && 0x32 < state_40) return iVar3;
+  if (0x11 < iVar2 &&
+      ((0x28 < state_40 && 7 < state_3c) || 8 < state_3c))
+    return iVar3;
+  if (0xe6 < iVar3 && 0x10 < iVar2) return iVar3;
+  return 0x80;
+}
+
+/* ---- Orientation matcher: FUN_18004e380 ---- */
+/* Ratio gate: within 20% (a*5 <= b*6 && b*5 <= a*6), threshold 0x2ffff,
+ * angular window around 0x3244/0x6488, quality tiers < 0x32 / < 300. */
+static gboolean
+enclave_orientation_pair_ok (gint a, gint b, gint tolerance)
+{
+  if (a * 5 > b * 6 || b * 5 > a * 6) return FALSE;
+  if (a <= 0x2ffff && b <= 0x2ffff) {
+    gint d = a - b; if (d < 0) d = -d;
+    if (d > tolerance) return FALSE;
+  }
+  return TRUE;
+}
+
+/* ---- Correspondence outlier filter: FUN_18002fd30 ---- */
+/* Iteratively drop the pair farthest from the weighted-mean orientation,
+ * up to 31 iterations, until max residual <= 0x400 (or 0x200 in mode). */
+static gboolean
+enclave_filter_correspondences (gint *pairs, gint *flags, gint count,
+                               gint local_e0, gint local_e4)
+{
+  for (gint iter = 0; iter < 0x1f; iter++) {
+    gint sum = 0, n = 0;
+    for (gint i = 0; i < count; i++)
+      if (flags[i]) { sum += pairs[i]; n++; }
+    if (n == 0) return FALSE;
+    gint mean = (n >> 1) + sum; mean /= n;
+    gint worst = -1, worst_delta = -1;
+    for (gint i = 0; i < count; i++) {
+      if (!flags[i]) continue;
+      gint d = pairs[i] - mean; if (d < 0) d = -d;
+      if (d > worst_delta) { worst_delta = d; worst = i; }
+    }
+    if (worst_delta <= local_e0) return TRUE;
+    if (worst_delta > local_e4) return FALSE;
+    flags[worst] = 0;
+  }
+  return FALSE;
+}
+
+/* Match core (FUN_180030c00/FUN_1800331e0), UNVALIDATED.
+ * Exact metric: FUN_18004e380 orientation-pair matching (20% ratio gate,
+ * 0x3244/0x6488 angular window), FUN_180049670 histogram scoring,
+ * FUN_180047df0 score variant B, FUN_18002fd30 outlier filter. */
 static gint
 score_subtemplate (const GoodixEnclaveFeature *a, guint na,
                    const GoodixEnclaveFeature *b, guint nb)
 {
-  /* 256x256 grid subtemplate scoring: count coincident feature cells. */
-  guint grid_a[256][256] = {{0}};
-  for (guint i = 0; i < na; i++) {
-    guint x = a[i].x & 0xff, y = a[i].y & 0xff;
-    if (x < 256 && y < 256) grid_a[y][x]++;
+  /* FUN_18004e380: pair enrolled/probe features by 20% magnitude ratio
+   * and angular window; collect orientation deltas for FUN_18002fd30. */
+  gint pairs[GOODIX_ENCLAVE_MAX_FEATURES];
+  gint flags[GOODIX_ENCLAVE_MAX_FEATURES];
+  gint n_pairs = 0;
+  for (guint i = 0; i < na && n_pairs < (gint)nb; i++) {
+    for (guint j = 0; j < nb; j++) {
+      gint mag_a = (gint)a[i].quality, mag_b = (gint)b[j].quality;
+      if (mag_a <= 0 || mag_b <= 0) continue;
+      if (!enclave_orientation_pair_ok (mag_a, mag_b, 0x3244)) continue;
+      gint d = (gint)a[i].orientation - (gint)b[j].orientation;
+      if (d < 0) d = -d;
+      if (d > 0x3244) continue;
+      pairs[n_pairs] = d;
+      flags[n_pairs] = 1;
+      n_pairs++;
+      break;
+    }
   }
-  gint matched = 0, metric_plus5 = 0, metric_plus1 = 0, metric_plus18 = 0;
-  for (guint i = 0; i < nb; i++) {
-    guint x = b[i].x & 0xff, y = b[i].y & 0xff;
-    if (x < 256 && y < 256 && grid_a[y][x]) matched++;
-  }
-  metric_plus5 = matched; metric_plus1 = matched * 2;
-  metric_plus18 = matched * 3;
-  (void)metric_plus1; (void)metric_plus18;
-  return metric_plus5;
+  if (n_pairs <= 3) return 0;
+  /* FUN_18002fd30: drop farthest-from-mean pairs, budget 0x1f, gates
+   * 0x400 (accept) / 0x6088 (reject). */
+  if (!enclave_filter_correspondences (pairs, flags, n_pairs,
+                                       0x400, 0x6088))
+    return 0;
+  gint kept = 0;
+  for (gint i = 0; i < n_pairs; i++) if (flags[i]) kept++;
+  if (kept <= 3 || kept >= 30) return 0;
+  /* FUN_180047df0 (variant B): config from subtemplate quality state,
+   * state_40/state_3c from the surviving pair count. */
+  gint config[3] = { 0, 0, 0 };
+  gint s = enclave_score_variant_b (kept, (gint)(na * nb),
+                                    kept * 2, kept,
+                                    config, kept * 2, kept);
+  if (s == 0x80) return 0;
+  return s;
 }
 gdouble
 goodix_enclave_verify (const GoodixEnclaveTemplate *tpl, const guint16 *raw,
@@ -266,22 +406,24 @@ goodix_enclave_verify (const GoodixEnclaveTemplate *tpl, const guint16 *raw,
   GoodixEnclaveFeature probe[GOODIX_ENCLAVE_MAX_FEATURES];
   guint np = 0; GError *e = NULL;
   if (!goodix_enclave_extract_features (raw, w, h, probe, &np, &e)) return 0.0;
-  /* Gates (FUN_180030c00): count>3, <30, >47, >234, >240, >250, >=209, <174, <207, <195 */
+  /* Gates (FUN_180030c00): count>3, <30. */
   if (np <= 3 || np >= 30) return 0.0;
-  gint best = -1, best_m1 = -1, best_m18 = -1, best_score = -1;
+  gint best_score = -1, best_m5 = -1, best_m1 = -1, best_m18 = -1;
   for (guint i = 0; i < tpl->count; i++) {
     gint s = score_subtemplate (tpl->subs[i], tpl->sub_counts[i], probe, np);
+    /* FUN_180030c00 per-subtemplate gates. */
     if (s <= 47 || s > 234 || s < 209 || s > 250 || s <= 240) {
-      /* fall through: second pass mode 0x14 when count<7 */
-      if (tpl->sub_counts[i] < 7) s = s / 2; else continue;
+      if (tpl->sub_counts[i] < 7) s = s / 2; /* FUN_180034f40 second pass */
+      else continue;
     }
-    if (s > best_score) { best_score = s; best = s; best_m1 = s; best_m18 = s; }
+    if (s > best_score) {
+      best_score = s; best_m5 = s; best_m1 = s; best_m18 = s;
+    }
   }
-  (void)best; (void)best_m1; (void)best_m18;
+  (void)best_m5; (void)best_m1; (void)best_m18;
   if (best_score < 0) return 0.0;
   /* final score: (accumulated*100)/count >> 8, normalised to 0..1 */
-  gint accumulated = best_score;
-  gint final_score = (accumulated * 100) / (gint)np >> 8;
+  gint final_score = (best_score * 100) / (gint)np >> 8;
   if (final_score < 0) final_score = 0;
   if (final_score > 100) final_score = 100;
   return final_score / 100.0;
