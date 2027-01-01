@@ -126,8 +126,11 @@ fp_image_device_start_capture_action (FpDevice *device)
 
       fpi_device_get_enroll_data (device, &enroll_print);
       g_object_get (enroll_print, "fpi-type", &print_type, NULL);
-      if (print_type != FPI_PRINT_NBIS)
+      /* Only force NBIS when the driver uses the NBIS algorithm. */
+      if (print_type != FPI_PRINT_NBIS && priv->algorithm == FPI_PRINT_NBIS)
         fpi_print_set_type (enroll_print, FPI_PRINT_NBIS);
+      else if (print_type == FPI_PRINT_UNDEFINED && priv->algorithm != FPI_PRINT_NBIS)
+        fpi_print_set_type (enroll_print, priv->algorithm);
     }
 
   priv->enroll_stage = 0;
