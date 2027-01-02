@@ -164,3 +164,30 @@ Raising `GOODIX_ENCLAVE_MAX_FEATURES` from `60` to `96` and the mutual-best pair
 - **`goodix-enclave` (`libfprint/drivers/goodix-enclave/`):** completely hardware-agnostic (takes any 12-bit/widened grayscale `(width, height)` frame). Currently wired only to `goodix55a2` via `-Dgoodix55a2-matcher=enclave`, and `HAVE_GOODIX_ENCLAVE` is global in `fpi-print.c` / `fpi-image-device.c` — so other Goodix TLS drivers (`goodix55x4`, `goodix511`, `goodix5125`, `goodix53x5`, `goodix53xd`, `goodix5503`, `goodix581a`, `goodix5e0a`, `goodix5f10`, `goodix533c`, `gxfp5130`) can opt in via a per-driver meson option or algorithm selection without rewriting the matcher.
 - **`fpi_device_open_complete()` USB-close fix (`2ec2299`):** applies automatically to **all** USB drivers in `libfprint`.
 - **Calibration cache (`0a129d8`):** pattern is reusable; current path/magic/empty-sensor thresholds (`mean >= 1900, std <= 210`) are GF3206/`55a2`-specific and should be parameterized per sensor profile if lifted into `goodix-tls-image`.
+
+---
+
+## 9. Windows POV (Power-On Verification) Protocol & Probe
+
+Static disassembly of `Wbdi.dll` (`Goodix_3.1.581.517`, `McuImpl.c` / `PovImpl.c`):
+
+| Opcode | Function (VA) | Payload | Purpose |
+|---|---|---|---|
+| `0xAC` | `McuSetPovCfg` (`0x1800a86f0` / vtable `0x208298`) | `0x28` (40) bytes | Enables MCU power-button buffering (`remote-wakeup` flag bit `0x10`, chip type, `0x020a`, `0x0305`/`0x030a`) |
+| `0xD6` | `PovImageCheck` (`0x1800a9970` / vtable `0x208fd0`) | `00 00` (2 bytes, 500 ms timeout) | Queries whether a buffered POV image is available |
+| `0xD2` | `McuGetPovImage` (`0x1800a6100` / vtable `0x2081f0`) | `00 00` (2 bytes) | Fetches the TLS-encrypted POV image (`0xB2` record path) |
+| `0xAE` | MCU state / LED mux | `00` (1 byte) | State query (LED pattern uses 3-byte payload `00 00 32`) |
+
+### Live Read-Only Probe (`GF3206_RTSEC_APP_10062`)
+- `0xA8 (00)` → `GF3206_RTSEC_APP_10062\x00`
+- `0xD6 (00 00)` → `ff` (1 byte) — **command is supported by firmware** (no timeout/error; `0xff` means no POV image waiting)
+- `0xAE (00)` → `01 00` (2 bytes)
+
+### Diagnostic Tool
+Added read-only [pov_probe.py](file:///home/sugeethjsa/goodix-work/libfprint/tools/goodix55a2/pov_probe.py) (`--try-d2` only sends `0xD2` if `0xD6 != 0xff`; never writes `0xAC` or modifies PSK).
+
+### Next Steps for POV Integration
+1. Run `sudo systemctl stop fprintd && sudo python3 tools/goodix55a2/pov_probe.py --try-d2 && sudo systemctl start fprintd` right after a **cold boot or wake** with your right index finger held on the power button (before invoking `fprintd-verify`).
+2. Record the exact non-`0xff` `0xD6` reply and `0xD2` packet framing (likely `0xB2` TLS image record after `0xD0`/`0xD4`).
+3. Note whether `0xAC` persists across cold boot from Windows or needs to be sent by Linux during `dev_close()` / suspend.
+4. Once confirmed, wire single-use POV consumption into `goodix55a2.c` (`dev_open()` after TLS + cached baseline → `0xD6` → `0xD2` → decrypt/flat-field/crop/extract `self->pov_probe` → submit once on first `verify`/`identify`).
