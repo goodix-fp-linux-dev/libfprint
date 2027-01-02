@@ -79,6 +79,9 @@ fp_image_finalize (GObject *object)
 #ifdef HAVE_GOODIX_ENCLAVE
   g_clear_pointer (&self->enclave_probe, goodix_enclave_probe_free);
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  g_clear_pointer (&self->touch_probe, g_bytes_unref);
+#endif /* HAVE_GOODIX_TOUCH */
 
   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
 }
@@ -558,6 +561,21 @@ fp_image_get_enclave_probe (FpImage *self)
   return self->enclave_probe;
 }
 #endif /* HAVE_GOODIX_ENCLAVE */
+
+#ifdef HAVE_GOODIX_TOUCH
+void
+fp_image_set_touch_probe (FpImage *self, GBytes *probe)
+{
+  g_clear_pointer (&self->touch_probe, g_bytes_unref);
+  self->touch_probe = probe ? g_bytes_ref (probe) : NULL;
+}
+
+GBytes *
+fp_image_get_touch_probe (FpImage *self)
+{
+  return self->touch_probe;
+}
+#endif /* HAVE_GOODIX_TOUCH */
 
 #ifdef HAVE_GOODIX_CHICAGO
 /* ChicagoHS: extraction runs synchronously in the driver's capture

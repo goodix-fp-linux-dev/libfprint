@@ -179,6 +179,7 @@ endif
 # by -Dgoodix5125-matcher=chicago.
 unit_tests += 'goodix-chicago'
 unit_tests += 'goodix-enclave'
+unit_tests += 'goodix-touch'
 
 if 'virtual_image' in drivers
     unit_tests += [
@@ -330,6 +331,13 @@ foreach test_name: unit_tests
     endif
     if test_name == 'goodix-enclave'
         test_extra_sources += '../libfprint/drivers/goodix-enclave/goodix-enclave.c'
+    endif
+    if test_name == 'goodix-touch'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-prep.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-feat.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-tpl.c'
     endif
     if test_name == 'goodix-chicago'
         test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago.c'

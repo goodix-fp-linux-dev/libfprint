@@ -80,6 +80,9 @@ struct _FpImage
 #ifdef HAVE_GOODIX_ENCLAVE
   struct _GoodixEnclaveProbe *enclave_probe;
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  GBytes *touch_probe;
+#endif /* HAVE_GOODIX_TOUCH */
   guint      ref_count;
 };
 
@@ -117,3 +120,10 @@ void fp_image_set_enclave_probe (FpImage              *self,
                                  GoodixEnclaveProbe  *probe);
 GoodixEnclaveProbe *fp_image_get_enclave_probe (FpImage *self);
 #endif /* HAVE_GOODIX_ENCLAVE */
+
+#ifdef HAVE_GOODIX_TOUCH
+/* Packed 1-subtemplate GXTCH01 GBytes probe for the unified touch matcher. */
+void    fp_image_set_touch_probe (FpImage *self,
+                                  GBytes  *probe);
+GBytes *fp_image_get_touch_probe (FpImage *self);
+#endif /* HAVE_GOODIX_TOUCH */

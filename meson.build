@@ -209,14 +209,23 @@ if 'goodix5125' in drivers and get_option('goodix5125-matcher') == 'chicago' \
     libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
 endif
 
-# Goodix 55a2 enclave matcher (UNVALIDATED). Default: nbis.
+# Goodix 55a2 matcher selection. Default: nbis.
 if 'goodix55a2' in drivers
     _m55a2 = get_option('goodix55a2-matcher')
     if _m55a2 == 'enclave'
         libfprint_conf.set10('HAVE_GOODIX_ENCLAVE', true)
+    elif _m55a2 == 'touch'
+        libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+        libfprint_conf.set10('GOODIX55A2_USE_TOUCH', true)
     elif _m55a2 == 'chicago' and not get_option('sigfm').enabled()
         libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
     endif
+endif
+
+# Goodix 55x4 matcher selection. Default: nbis (swipe).
+if 'goodix55x4' in drivers and get_option('goodix55x4-matcher') == 'touch'
+    libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+    libfprint_conf.set10('GOODIX55X4_USE_TOUCH', true)
 endif
 
 

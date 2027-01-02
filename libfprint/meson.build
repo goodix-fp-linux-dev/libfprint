@@ -35,6 +35,13 @@ libfprint_private_sources = [
     # Goodix 55a2-family enclave matcher (UNVALIDATED clean-room RE).
     # Compiled always; driver/print integration gated by HAVE_GOODIX_ENCLAVE.
     'drivers/goodix-enclave/goodix-enclave.c',
+    # Unified Goodix touch matcher (geometry-agnostic, OpenCV-free).
+    # Compiled always; driver/print integration gated by HAVE_GOODIX_TOUCH.
+    'drivers/goodix-touch/goodix-touch-profile.c',
+    'drivers/goodix-touch/goodix-touch-prep.c',
+    'drivers/goodix-touch/goodix-touch-feat.c',
+    'drivers/goodix-touch/goodix-touch-match.c',
+    'drivers/goodix-touch/goodix-touch-tpl.c',
 ]
 
 libfprint_public_headers = [

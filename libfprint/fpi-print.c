@@ -37,6 +37,9 @@
 #ifdef HAVE_GOODIX_ENCLAVE
 #include "drivers/goodix-enclave/goodix-enclave.h"
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+#include "drivers/goodix-touch/goodix-touch.h"
+#endif /* HAVE_GOODIX_TOUCH */
 
 /**
  * SECTION: fpi-print
@@ -64,6 +67,9 @@ fpi_print_add_print (FpPrint *print, FpPrint *add)
                     print->type == FPI_PRINT_CHICAGO ||
 #ifdef HAVE_GOODIX_ENCLAVE
                     print->type == FPI_PRINT_ENCLAVE ||
+#endif
+#ifdef HAVE_GOODIX_TOUCH
+                    print->type == FPI_PRINT_GOODIX_TOUCH ||
 #endif
                     FALSE);
   g_return_if_fail (add->type == print->type);
@@ -96,6 +102,14 @@ fpi_print_add_print (FpPrint *print, FpPrint *add)
     }
   else
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (print->type == FPI_PRINT_GOODIX_TOUCH)
+    {
+      GBytes *src = g_ptr_array_index (add->prints, 0);
+      g_ptr_array_add (print->prints, g_bytes_ref (src));
+    }
+  else
+#endif /* HAVE_GOODIX_TOUCH */
     g_ptr_array_add (print->prints,
                      g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
 }
@@ -120,32 +134,21 @@ fpi_print_set_type (FpPrint     *print,
   print->type = type;
   if (print->type == FPI_PRINT_NBIS || print->type == FPI_PRINT_SIGFM ||
       print->type == FPI_PRINT_CHICAGO ||
-#ifdef HAVE_GOODIX_ENCLAVE
-      print->type == FPI_PRINT_ENCLAVE)
-#else
-      FALSE)
-#endif
+      print->type == FPI_PRINT_ENCLAVE ||
+      print->type == FPI_PRINT_GOODIX_TOUCH)
     {
+      GDestroyNotify free_func = g_free;
+
       g_assert_null (print->prints);
-#if defined(HAVE_SIGFM) && defined(HAVE_GOODIX_ENCLAVE)
-      print->prints = g_ptr_array_new_with_free_func (
-        (print->type == FPI_PRINT_NBIS) ? g_free :
-        ((print->type == FPI_PRINT_CHICAGO || print->type == FPI_PRINT_ENCLAVE) ?
-          (void (*)(void *)) g_bytes_unref : (void (*)(void *)) sigfm_free_info));
-#elif defined(HAVE_GOODIX_ENCLAVE)
-      print->prints = g_ptr_array_new_with_free_func (
-        (print->type == FPI_PRINT_CHICAGO || print->type == FPI_PRINT_ENCLAVE) ?
-          (void (*)(void *)) g_bytes_unref : g_free);
-#elif defined(HAVE_GOODIX_CHICAGO)
-      print->prints = g_ptr_array_new_with_free_func (
-        print->type == FPI_PRINT_CHICAGO ? (void (*)(void *)) g_bytes_unref :
-        g_free);
-#elif defined(HAVE_SIGFM)
-      print->prints = g_ptr_array_new_with_free_func (
-        print->type == FPI_PRINT_NBIS ? g_free : (void (*)(void *)) sigfm_free_info);
-#else
-      print->prints = g_ptr_array_new_with_free_func (g_free);
+      if (print->type == FPI_PRINT_CHICAGO ||
+          print->type == FPI_PRINT_ENCLAVE ||
+          print->type == FPI_PRINT_GOODIX_TOUCH)
+        free_func = (GDestroyNotify) g_bytes_unref;
+#ifdef HAVE_SIGFM
+      else if (print->type == FPI_PRINT_SIGFM)
+        free_func = (GDestroyNotify) sigfm_free_info;
 #endif
+      print->prints = g_ptr_array_new_with_free_func (free_func);
     }
   g_object_notify (G_OBJECT (print), "fpi-type");
 }
@@ -236,6 +239,9 @@ fpi_print_add_from_image (FpPrint *print,
 #ifdef HAVE_GOODIX_ENCLAVE
        && print->type != FPI_PRINT_ENCLAVE
 #endif
+#ifdef HAVE_GOODIX_TOUCH
+       && print->type != FPI_PRINT_GOODIX_TOUCH
+#endif
        ) ||
       !image)
     {
@@ -278,6 +284,20 @@ fpi_print_add_from_image (FpPrint *print,
       goto done;
     }
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (print->type == FPI_PRINT_GOODIX_TOUCH)
+    {
+      GBytes *packed = fp_image_get_touch_probe (image);
+      if (!packed)
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                       "No goodix-touch probe found in image or not yet extracted!");
+          return FALSE;
+        }
+      g_ptr_array_add (print->prints, g_bytes_ref (packed));
+      goto done;
+    }
+#endif /* HAVE_GOODIX_TOUCH */
 #ifdef HAVE_GOODIX_CHICAGO
   if (print->type == FPI_PRINT_CHICAGO)
     {
@@ -611,6 +631,78 @@ fpi_print_enclave_match (FpPrint *template, FpPrint *print,
   return FPI_MATCH_FAIL;
 }
 #endif /* HAVE_GOODIX_ENCLAVE */
+
+#ifdef HAVE_GOODIX_TOUCH
+FpiMatchResult
+fpi_print_touch_match (FpPrint *template, FpPrint *print,
+                       gint     threshold, GError **error)
+{
+  GoodixTouchOptions opts = goodix_touch_default_options ();
+  g_autoptr(GoodixTouchTemplate) probe_tpl = NULL;
+  GBytes *pb = NULL;
+  gdouble best_score = 0.0;
+  guint scored = 0;
+
+  (void) threshold; /* caller passes NBIS bz3_threshold; touch uses [0,1] profile scale */
+  if (template->type != FPI_PRINT_GOODIX_TOUCH ||
+      print->type != FPI_PRINT_GOODIX_TOUCH)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                         "It is only possible to match goodix-touch print data");
+      return FPI_MATCH_ERROR;
+    }
+  if (print->prints->len != 1)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                         "New print contains more than one print!");
+      return FPI_MATCH_ERROR;
+    }
+
+  pb = g_ptr_array_index (print->prints, 0);
+  probe_tpl = goodix_touch_template_unpack (pb, NULL, error);
+  if (!probe_tpl || goodix_touch_template_count (probe_tpl) < 1)
+    return FPI_MATCH_ERROR;
+
+  for (guint i = 0; i < template->prints->len; i++)
+    {
+      GBytes *tb = g_ptr_array_index (template->prints, i);
+      g_autoptr(GError) sub_error = NULL;
+      g_autoptr(GoodixTouchTemplate) tpl =
+        goodix_touch_template_unpack (tb, NULL, &sub_error);
+      GoodixTouchMatchDetail detail;
+
+      if (!tpl)
+        {
+          fp_warn ("goodix-touch: skipping corrupt subtemplate %u: %s",
+                   i, sub_error ? sub_error->message : "unpack failed");
+          continue;
+        }
+      scored++;
+      if (goodix_touch_template_match_tpl (&opts, tpl, probe_tpl, &detail))
+        {
+          fp_dbg ("goodix-touch sub[%u] MATCH score=%.3f geom=%.3f ridge=%.3f "
+                  "sec=%.3f ov=%.2f in=%u",
+                  i, detail.score, detail.geom_score, detail.ridge_score,
+                  detail.secondary_score, detail.overlap_ratio, detail.inliers);
+          return FPI_MATCH_SUCCESS;
+        }
+      if (detail.score > best_score)
+        best_score = detail.score;
+      fp_dbg ("goodix-touch sub[%u] score=%.3f geom=%.3f ridge=%.3f "
+              "sec=%.3f ov=%.2f in=%u",
+              i, detail.score, detail.geom_score, detail.ridge_score,
+              detail.secondary_score, detail.overlap_ratio, detail.inliers);
+    }
+  if (template->prints->len > 0 && scored == 0)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+                                         "All goodix-touch subtemplates failed to unpack");
+      return FPI_MATCH_ERROR;
+    }
+  fp_dbg ("goodix-touch best score %.3f -> FAIL", best_score);
+  return FPI_MATCH_FAIL;
+}
+#endif /* HAVE_GOODIX_TOUCH */
 
 /**
  * fpi_print_generate_user_id:

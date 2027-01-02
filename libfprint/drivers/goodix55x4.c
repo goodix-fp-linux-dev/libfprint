@@ -31,6 +31,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX55X4_USE_TOUCH
+#include "goodix-touch/goodix-touch.h"
+#endif /* GOODIX55X4_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -54,6 +57,11 @@
 #define GOODIX55X4_FINGER_DROP 350
 #define GOODIX55X4_MAX_SCAN_RETRIES 60
 #define GOODIX55X4_DUMP_ENV "GOODIX55X4_DUMP_DIR"
+#ifdef GOODIX55X4_USE_TOUCH
+#define GOODIX55X4_TOUCH_MIN_FEATURES 12u
+#define GOODIX55X4_TOUCH_BEST_WINDOW  3u
+#define GOODIX55X4_TOUCH_MAX_FRAMES   8u
+#endif /* GOODIX55X4_USE_TOUCH */
 
 /* The zero-PSK PMK hash (SHA256 of the KDF chain in the fork). The fork
  * hardcodes the zero PSK; this port accepts a key file via
@@ -112,6 +120,14 @@ struct _FpiDeviceGoodix55x4
   guint8 last_kept_out[GOODIX55X4_OUT_WIDTH * GOODIX55X4_OUT_HEIGHT];
   gboolean have_kept;
   guint scan_retries;
+#ifdef GOODIX55X4_USE_TOUCH
+  gboolean          touch_have_best;
+  guint8            touch_best_stripe[GOODIX55X4_STRIPE_WIDTH * GOODIX55X4_STRIPE_HEIGHT];
+  GoodixTouchProbe *touch_best_probe;
+  guint             touch_best_nfeats;
+  gint              touch_best_score;
+  guint             touch_frame_count;
+#endif /* GOODIX55X4_USE_TOUCH */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55x4, fpi_device_goodix55x4, FPI,
@@ -907,6 +923,9 @@ dev_deactivate (FpImageDevice *device)
   self->deactivating = TRUE;
   g_slist_free_full (self->strips, g_free);
   self->strips = NULL;
+#ifdef GOODIX55X4_USE_TOUCH
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif /* GOODIX55X4_USE_TOUCH */
   if (!self->scan_ssm)
     {
       fpi_image_device_deactivate_complete (device, NULL);
@@ -1061,6 +1080,7 @@ make_stripe (const guint8 *out)
   return stripe;
 }
 
+#ifndef GOODIX55X4_USE_TOUCH
 static unsigned char
 swipe_get_pixel (struct fpi_frame_asmbl_ctx *ctx,
                  struct fpi_frame           *frame,
@@ -1069,12 +1089,16 @@ swipe_get_pixel (struct fpi_frame_asmbl_ctx *ctx,
 {
   return frame->data[x + y * ctx->frame_width];
 }
+#endif /* !GOODIX55X4_USE_TOUCH */
 
 static void
 swipe_reset (FpiDeviceGoodix55x4 *self)
 {
   g_slist_free_full (self->strips, g_free);
   self->strips = NULL;
+#ifdef GOODIX55X4_USE_TOUCH
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif /* GOODIX55X4_USE_TOUCH */
   self->strips_len = 0;
   self->swipe_frame_idx = 0;
   self->finger_seen = FALSE;
@@ -1082,6 +1106,13 @@ swipe_reset (FpiDeviceGoodix55x4 *self)
   self->static_count = 0;
   self->baseline_mean = 0;
   self->have_kept = FALSE;
+#ifdef GOODIX55X4_USE_TOUCH
+  self->touch_have_best = FALSE;
+  self->touch_best_nfeats = 0;
+  self->touch_best_score = G_MININT;
+  self->touch_frame_count = 0;
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif /* GOODIX55X4_USE_TOUCH */
 }
 
 static void
@@ -1111,6 +1142,40 @@ dump_image (FpiDeviceGoodix55x4 *self, FpImage *image)
   }
 }
 
+#ifdef GOODIX55X4_USE_TOUCH
+static void
+emit_touch_best (FpiDeviceGoodix55x4 *self)
+{
+  g_autoptr(FpImage) image = NULL;
+  g_autoptr(GBytes) packed = NULL;
+  g_autoptr(GError) err = NULL;
+  GoodixTouchOptions opts = goodix_touch_default_options ();
+  const gsize pixels = (gsize) GOODIX55X4_STRIPE_WIDTH * GOODIX55X4_STRIPE_HEIGHT;
+
+  if (!self->touch_best_probe)
+    return;
+  packed = goodix_touch_probe_pack (&GOODIX_TOUCH_PROFILE_55X4, &opts,
+                                    self->touch_best_probe, &err);
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+  if (!packed)
+    {
+      fp_warn ("55x4 goodix-touch pack failed: %s",
+               err ? err->message : "unknown");
+      fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                   FP_DEVICE_RETRY_CENTER_FINGER);
+      return;
+    }
+
+  image = fp_image_new (GOODIX55X4_STRIPE_WIDTH, GOODIX55X4_STRIPE_HEIGHT);
+  memcpy (image->data, self->touch_best_stripe, pixels);
+  fp_image_set_touch_probe (image, packed);
+  dump_image (self, image);
+  image->ppmm = GOODIX55X4_PPMM;
+  image->flags |= FPI_IMAGE_PARTIAL;
+  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
+                                   g_steal_pointer (&image));
+}
+#else
 static void
 submit_swipe (FpiDeviceGoodix55x4 *self)
 {
@@ -1149,6 +1214,7 @@ submit_swipe (FpiDeviceGoodix55x4 *self)
   image->flags |= FPI_IMAGE_COLORS_INVERTED;
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), image);
 }
+#endif /* !GOODIX55X4_USE_TOUCH */
 
 /* One streamed frame (already decoded into self->last_frame): background
  * subtraction, >>4 crop, 4-channel FPN + p10/90, then the fork's
@@ -1234,6 +1300,57 @@ process_frame (FpiDeviceGoodix55x4 *self)
     }
 
   /* Phase 2: finger down. */
+#ifdef GOODIX55X4_USE_TOUCH
+  if (!finger_present)
+    {
+      if (self->touch_have_best)
+        emit_touch_best (self);
+      else if (!self->deactivating)
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
+      swipe_reset (self);
+      return TRUE;
+    }
+  {
+    g_autofree struct fpi_frame *stripe = make_stripe (out);
+    GoodixTouchOptions opts = goodix_touch_default_options ();
+    g_autoptr(GoodixTouchProbe) probe = NULL;
+    g_autoptr(GError) probe_err = NULL;
+    guint nfeats;
+    gint score;
+
+    self->touch_frame_count++;
+    probe = goodix_touch_extract_probe_u8 (&GOODIX_TOUCH_PROFILE_55X4, &opts,
+                                           stripe->data, &probe_err);
+    nfeats = goodix_touch_probe_feature_count (probe);
+    if (probe && nfeats >= GOODIX55X4_TOUCH_MIN_FEATURES)
+      {
+        score = (gint) nfeats * 100 + goodix_touch_probe_quality (probe);
+        if (!self->touch_have_best || score > self->touch_best_score)
+          {
+            self->touch_have_best = TRUE;
+            memcpy (self->touch_best_stripe, stripe->data,
+                    (gsize) GOODIX55X4_STRIPE_WIDTH * GOODIX55X4_STRIPE_HEIGHT);
+            g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+            self->touch_best_probe = g_steal_pointer (&probe);
+            self->touch_best_nfeats = nfeats;
+            self->touch_best_score = score;
+          }
+      }
+    if ((self->touch_have_best && self->touch_frame_count >= GOODIX55X4_TOUCH_BEST_WINDOW) ||
+        self->touch_frame_count >= GOODIX55X4_TOUCH_MAX_FRAMES)
+      {
+        if (self->touch_have_best)
+          emit_touch_best (self);
+        else if (!self->deactivating)
+          fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                       FP_DEVICE_RETRY_CENTER_FINGER);
+        swipe_reset (self);
+        return TRUE;
+      }
+    return FALSE;
+  }
+#else
   if (!finger_present)
     {
       submit_swipe (self);
@@ -1300,6 +1417,7 @@ process_frame (FpiDeviceGoodix55x4 *self)
     }
   }
   return FALSE;
+#endif /* GOODIX55X4_USE_TOUCH */
 }
 
 enum scan_states
@@ -1569,6 +1687,9 @@ fpi_device_goodix55x4_finalize (GObject *object)
   g_clear_pointer (&self->config, g_byte_array_unref);
   g_slist_free_full (self->strips, g_free);
   self->strips = NULL;
+#ifdef GOODIX55X4_USE_TOUCH
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif /* GOODIX55X4_USE_TOUCH */
 
   G_OBJECT_CLASS (fpi_device_goodix55x4_parent_class)->finalize (object);
 }
@@ -1586,8 +1707,13 @@ fpi_device_goodix55x4_class_init (FpiDeviceGoodix55x4Class *klass)
   device_class->full_name = "Goodix 27c6:55b4 / 27c6:55a4";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = goodix55x4_id_table;
+#ifdef GOODIX55X4_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_55X4.enroll_max_frames;
+  device_class->scan_type = FP_SCAN_TYPE_PRESS;
+#else
   device_class->nr_enroll_stages = 6;
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
+#endif /* GOODIX55X4_USE_TOUCH */
   /* Fork value: the sensor is streamed continuously, so the modelled
    * thermal load must not spuriously disable multi-stage enroll. */
   device_class->temp_hot_seconds = 30 * 60;
@@ -1597,7 +1723,12 @@ fpi_device_goodix55x4_class_init (FpiDeviceGoodix55x4Class *klass)
    * impostor <=14. 24 sits in the gap. UNVALIDATED on 55b4/55a4. */
   image_class->bz3_threshold = 24;
   image_class->img_width = GOODIX55X4_STRIPE_WIDTH; /* 168 */
+#ifdef GOODIX55X4_USE_TOUCH
+  image_class->img_height = GOODIX55X4_STRIPE_HEIGHT; /* 48 */
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#else
   image_class->img_height = 0; /* variable */
+#endif /* GOODIX55X4_USE_TOUCH */
 
   image_class->img_open = dev_open;
   image_class->img_close = dev_close;

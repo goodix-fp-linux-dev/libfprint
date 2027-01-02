@@ -37,7 +37,12 @@ option('sigfm',
        value: 'disabled')
 
 option('goodix55a2-matcher',
-       description: 'Matcher for goodix55a2: "nbis" (default), "chicago" (shared ChicagoHS matcher) or "enclave" (55a2 enclave matcher, UNVALIDATED)',
+       description: 'Matcher for goodix55a2: "nbis" (default), "chicago" (shared ChicagoHS matcher), "enclave" (55a2 enclave matcher), or "touch" (unified goodix-touch matcher)',
+       type: 'string',
+       value: 'nbis')
+
+option('goodix55x4-matcher',
+       description: 'Matcher for goodix55x4: "nbis" (default, swipe) or "touch" (unified goodix-touch matcher, press)',
        type: 'string',
        value: 'nbis')
 

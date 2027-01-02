@@ -26,6 +26,9 @@
 #ifdef HAVE_GOODIX_ENCLAVE
 #include "goodix-enclave/goodix-enclave.h"
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef GOODIX55A2_USE_TOUCH
+#include "goodix-touch/goodix-touch.h"
+#endif /* GOODIX55A2_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -55,14 +58,14 @@
 #define GOODIX55A2_FINGER_OFF_FRACTION 0.12
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
 #define GOODIX55A2_TOUCH_MIN_FEATURES 12u
 #define GOODIX55A2_TOUCH_GOOD_FEATURES 48u
 #define GOODIX55A2_TOUCH_GOOD_MEAN 100.0
 #define GOODIX55A2_TOUCH_MAX_SAT0_PCT 20u
 #define GOODIX55A2_TOUCH_BEST_WINDOW 3u
 #define GOODIX55A2_TOUCH_MAX_FRAMES 8u
-#endif /* HAVE_GOODIX_ENCLAVE */
+#endif /* HAVE_GOODIX_ENCLAVE || GOODIX55A2_USE_TOUCH */
 
 typedef struct
 {
@@ -137,13 +140,19 @@ struct _FpiDeviceGoodix55a2
   guint          swipe_raw_count;
   guint8         last_stripe[GOODIX55A2_STRIPE_PIXELS];
   gboolean       have_last_stripe;
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE)
   gboolean             touch_have_best;
   guint8               touch_best_stripe[GOODIX55A2_STRIPE_PIXELS];
   GoodixEnclaveFeature touch_best_feats[GOODIX_ENCLAVE_MAX_FEATURES];
   guint                touch_best_nfeats;
   gint                 touch_best_score;
-#endif /* HAVE_GOODIX_ENCLAVE */
+#elif defined(GOODIX55A2_USE_TOUCH)
+  gboolean             touch_have_best;
+  guint8               touch_best_stripe[GOODIX55A2_STRIPE_PIXELS];
+  GoodixTouchProbe    *touch_best_probe;
+  guint                touch_best_nfeats;
+  gint                 touch_best_score;
+#endif /* HAVE_GOODIX_ENCLAVE / GOODIX55A2_USE_TOUCH */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
@@ -1656,14 +1665,17 @@ clear_swipe_frames (FpiDeviceGoodix55a2 *self)
   self->swipe_frame_count = 0;
   self->swipe_raw_count = 0;
   self->have_last_stripe = FALSE;
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
   self->touch_have_best = FALSE;
   self->touch_best_nfeats = 0;
   self->touch_best_score = G_MININT;
-#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef GOODIX55A2_USE_TOUCH
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif
+#endif /* HAVE_GOODIX_ENCLAVE || GOODIX55A2_USE_TOUCH */
 }
 
-#ifndef HAVE_GOODIX_ENCLAVE
+#if !defined(HAVE_GOODIX_ENCLAVE) && !defined(GOODIX55A2_USE_TOUCH)
 static void
 append_swipe_frame (FpiDeviceGoodix55a2 *self)
 {
@@ -1735,7 +1747,7 @@ goodix55a2_debug_dump_image (FpImage *image)
   g_byte_array_append (buf, (const guint8 *) header, header_len);
   g_byte_array_append (buf, data, data_len);
 
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
   path = g_strdup_printf ("%s/touch_%02u.pgm", dir, dump_index++);
 #else
   path = g_strdup_printf ("%s/swipe_%02u.pgm", dir, dump_index++);
@@ -1855,6 +1867,113 @@ submit_touch_frame (FpiDeviceGoodix55a2 *self)
   if (!strong && self->swipe_raw_count < GOODIX55A2_TOUCH_BEST_WINDOW)
     {
       fp_dbg ("GF3206 enclave marginal touch (feats=%u mean=%.1f sat0=%u%% "
+              "score=%d); sampling %u/%u",
+              nfeats, mean, sat0_pct, score,
+              self->swipe_raw_count, GOODIX55A2_TOUCH_BEST_WINDOW);
+      return FALSE;
+    }
+
+  emit_touch_best (self);
+  return TRUE;
+}
+#elif defined(GOODIX55A2_USE_TOUCH)
+static void
+emit_touch_best (FpiDeviceGoodix55a2 *self)
+{
+  g_autoptr(FpImage) image = NULL;
+  g_autoptr(GBytes) packed = NULL;
+  g_autoptr(GError) err = NULL;
+  GoodixTouchOptions opts = goodix_touch_default_options ();
+
+  if (!self->touch_best_probe)
+    return;
+  packed = goodix_touch_probe_pack (&GOODIX_TOUCH_PROFILE_55A2, &opts,
+                                    self->touch_best_probe, &err);
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+  if (!packed)
+    {
+      fp_warn ("GF3206 goodix-touch pack failed: %s",
+               err ? err->message : "unknown");
+      fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                   FP_DEVICE_RETRY_CENTER_FINGER);
+      return;
+    }
+
+  fp_dbg ("GF3206 goodix-touch extracted %u features from %ux%u touch (score %d)",
+          self->touch_best_nfeats, GOODIX55A2_STRIPE_WIDTH,
+          GOODIX55A2_STRIPE_HEIGHT, self->touch_best_score);
+
+  image = fp_image_new (GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
+  memcpy (image->data, self->touch_best_stripe, GOODIX55A2_STRIPE_PIXELS);
+  fp_image_set_touch_probe (image, packed);
+  goodix55a2_debug_dump_image (image);
+  image->ppmm = GOODIX55A2_PPMM;
+  image->flags |= FPI_IMAGE_PARTIAL;
+  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
+                                   g_steal_pointer (&image));
+}
+
+static gboolean
+submit_touch_frame (FpiDeviceGoodix55a2 *self)
+{
+  g_autofree guint8 *full = g_malloc (GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint8 *stripe = g_malloc (GOODIX55A2_STRIPE_PIXELS);
+  GoodixTouchOptions opts = goodix_touch_default_options ();
+  g_autoptr(GoodixTouchProbe) probe = NULL;
+  g_autoptr(GError) probe_error = NULL;
+  guint64 sum = 0;
+  guint sat0 = 0;
+  guint nfeats;
+  gdouble mean;
+  guint sat0_pct;
+  gint score;
+  gboolean strong;
+
+  goodix55a2_normalize (self->corrected, full);
+  goodix55a2_crop_stripe (full, stripe);
+  goodix55a2_stripe_contrast (stripe);
+
+  for (gsize i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
+    {
+      guint8 v = stripe[i];
+      sum += v;
+      if (v == 0)
+        sat0++;
+    }
+  mean = (gdouble) sum / (gdouble) GOODIX55A2_STRIPE_PIXELS;
+  sat0_pct = (sat0 * 100u) / GOODIX55A2_STRIPE_PIXELS;
+
+  probe = goodix_touch_extract_probe_u8 (&GOODIX_TOUCH_PROFILE_55A2, &opts,
+                                         stripe, &probe_error);
+  nfeats = goodix_touch_probe_feature_count (probe);
+  if (!probe || nfeats < GOODIX55A2_TOUCH_MIN_FEATURES)
+    {
+      if (probe_error)
+        fp_dbg ("GF3206 goodix-touch extract failed: %s", probe_error->message);
+      else
+        fp_dbg ("GF3206 goodix-touch too few features (%u < %u); waiting",
+                nfeats, GOODIX55A2_TOUCH_MIN_FEATURES);
+      return FALSE;
+    }
+
+  score = (gint) nfeats * 100 - (gint) sat0_pct * 80 +
+          MIN ((gint) mean, 150) / 2;
+  if (!self->touch_have_best || score > self->touch_best_score)
+    {
+      self->touch_have_best = TRUE;
+      memcpy (self->touch_best_stripe, stripe, GOODIX55A2_STRIPE_PIXELS);
+      g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+      self->touch_best_probe = g_steal_pointer (&probe);
+      self->touch_best_nfeats = nfeats;
+      self->touch_best_score = score;
+    }
+
+  strong = (nfeats >= GOODIX55A2_TOUCH_GOOD_FEATURES &&
+            mean >= GOODIX55A2_TOUCH_GOOD_MEAN &&
+            sat0_pct <= GOODIX55A2_TOUCH_MAX_SAT0_PCT);
+  if (!strong && self->swipe_raw_count < GOODIX55A2_TOUCH_BEST_WINDOW)
+    {
+      fp_dbg ("GF3206 goodix-touch marginal touch (feats=%u mean=%.1f sat0=%u%% "
               "score=%d); sampling %u/%u",
               nfeats, mean, sat0_pct, score,
               self->swipe_raw_count, GOODIX55A2_TOUCH_BEST_WINDOW);
@@ -1998,7 +2117,7 @@ scan_run_state (FpiSsm *ssm,
                                 GOODIX55A2_FINGER_OFF_FRACTION;
 
             self->finger_off_count = absent ? self->finger_off_count + 1 : 0;
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
             if (!absent)
               {
                 self->swipe_raw_count++;
@@ -2456,6 +2575,9 @@ fpi_device_goodix55a2_finalize (GObject *object)
   g_clear_pointer (&self->baseline, g_free);
   g_clear_pointer (&self->kr_q13, g_free);
   g_clear_pointer (&self->raw, g_free);
+#ifdef GOODIX55A2_USE_TOUCH
+  g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+#endif /* GOODIX55A2_USE_TOUCH */
   g_clear_pointer (&self->corrected, g_free);
   clear_swipe_frames (self);
 
@@ -2475,11 +2597,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->full_name = "Goodix GF3206";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 #else
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
-#endif /* HAVE_GOODIX_ENCLAVE */
+#endif /* HAVE_GOODIX_ENCLAVE || GOODIX55A2_USE_TOUCH */
   /* The driver polls frames continuously while waiting for a touch, which
    * keeps the core's duty-cycle temperature estimate high even when the user
    * is not swiping. The reference bridge/TOD driver disables this model for
@@ -2488,11 +2610,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->cancel = dev_cancel;
 
   image_class->img_width = GOODIX55A2_STRIPE_WIDTH;
-#ifdef HAVE_GOODIX_ENCLAVE
+#if defined(HAVE_GOODIX_ENCLAVE) || defined(GOODIX55A2_USE_TOUCH)
   image_class->img_height = GOODIX55A2_STRIPE_HEIGHT;
 #else
   image_class->img_height = -1;
-#endif /* HAVE_GOODIX_ENCLAVE */
+#endif /* HAVE_GOODIX_ENCLAVE || GOODIX55A2_USE_TOUCH */
   /* The generic bozorth3 threshold of 40 is too high for the narrow 176x54
    * strips: measured genuine swipes peak at ~27-29 (best of the enrolled
    * samples), while poor/partial swipes score 0-17 and a borderline
@@ -2504,7 +2626,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   /* Enclave touch enroll captures 16 placements/edges across the finger. */
   image_class->algorithm = FPI_PRINT_ENCLAVE;
   device_class->nr_enroll_stages = GOODIX_ENCLAVE_ENROLL_MAX_FRAMES;
-#endif /* HAVE_GOODIX_ENCLAVE */
+#elif defined(GOODIX55A2_USE_TOUCH)
+  /* Unified goodix-touch enroll captures 16 placements/edges across the finger. */
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_55A2.enroll_max_frames;
+#endif /* HAVE_GOODIX_ENCLAVE / GOODIX55A2_USE_TOUCH */
   image_class->img_open = dev_open;
   image_class->img_close = dev_close;
   image_class->activate = dev_activate;

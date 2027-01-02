@@ -672,6 +672,26 @@ fp_print_equal (FpPrint *self, FpPrint *other)
       return TRUE;
     }
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  else if (self->type == FPI_PRINT_GOODIX_TOUCH)
+    {
+      guint i;
+
+      if (self->prints->len != other->prints->len)
+        return FALSE;
+
+      for (i = 0; i < self->prints->len; i++)
+        {
+          GBytes *a = g_ptr_array_index (self->prints, i);
+          GBytes *b = g_ptr_array_index (other->prints, i);
+
+          if (!g_bytes_equal (a, b))
+            return FALSE;
+        }
+
+      return TRUE;
+    }
+#endif /* HAVE_GOODIX_TOUCH */
   else
     {
       g_assert_not_reached ();
@@ -800,6 +820,29 @@ fp_print_serialize (FpPrint *print,
     }
   else
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (print->type == FPI_PRINT_GOODIX_TOUCH)
+    {
+      GVariantBuilder nested =
+        G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("(a(ay))"));
+      guint i;
+
+      g_variant_builder_open (&nested, G_VARIANT_TYPE ("a(ay)"));
+      for (i = 0; i < print->prints->len; i++)
+        {
+          GBytes *packed = g_ptr_array_index (print->prints, i);
+          g_variant_builder_open (&nested, G_VARIANT_TYPE ("(ay)"));
+          g_variant_builder_add_value (
+            &nested, g_variant_new_fixed_array (G_VARIANT_TYPE_BYTE,
+                                                g_bytes_get_data (packed, NULL),
+                                                g_bytes_get_size (packed), 1));
+          g_variant_builder_close (&nested);
+        }
+      g_variant_builder_close (&nested);
+      g_variant_builder_add (&builder, "v", g_variant_builder_end (&nested));
+    }
+  else
+#endif /* HAVE_GOODIX_TOUCH */
   if (print->type == FPI_PRINT_NBIS)
     {
       GVariantBuilder nested = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("(a(aiaiai))"));
@@ -1087,6 +1130,38 @@ fp_print_deserialize (const guchar *data,
         }
     }
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  else if (type == FPI_PRINT_GOODIX_TOUCH)
+    {
+      g_autoptr(GVariant) prints = g_variant_get_child_value (print_data, 0);
+      guint i;
+
+      result = g_object_new (FP_TYPE_PRINT,
+                             "driver", driver,
+                             "device-id", device_id,
+                             "device-stored", device_stored,
+                             NULL);
+      g_object_ref_sink (result);
+      fpi_print_set_type (result, FPI_PRINT_GOODIX_TOUCH);
+
+      for (i = 0; i < g_variant_n_children (prints); i++)
+        {
+          g_autoptr(GVariant) touch_data = NULL;
+          g_autoptr(GVariant) child = NULL;
+          gsize slen;
+          const guint8 *packed;
+
+          touch_data = g_variant_get_child_value (prints, i);
+          child = g_variant_get_child_value (touch_data, 0);
+          packed = g_variant_get_fixed_array (child, &slen,
+                                             sizeof (guint8));
+          if (!packed || slen == 0)
+            goto invalid_format;
+          g_ptr_array_add (result->prints,
+                           g_bytes_new (packed, slen));
+        }
+    }
+#endif /* HAVE_GOODIX_TOUCH */
   else if (type == FPI_PRINT_RAW)
     {
       g_autoptr(GVariant) fp_data = g_variant_get_child_value (print_data, 0);

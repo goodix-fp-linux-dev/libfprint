@@ -263,6 +263,13 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       goto sync_extract_done;
     }
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+    {
+      /* No async extraction ran for goodix-touch; skip the finish call. */
+      goto sync_extract_done;
+    }
+#endif /* HAVE_GOODIX_TOUCH */
 #ifdef HAVE_GOODIX_CHICAGO
   if (priv->algorithm == FPI_PRINT_CHICAGO)
     {
@@ -358,6 +365,11 @@ sync_extract_done:
             result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+          if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+            result = fpi_print_touch_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_TOUCH */
 #ifdef HAVE_GOODIX_CHICAGO
           if (priv->algorithm == FPI_PRINT_CHICAGO)
             result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
@@ -406,6 +418,11 @@ sync_extract_done:
             match_result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
           else
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+          if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+            match_result = fpi_print_touch_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_TOUCH */
 #ifdef HAVE_GOODIX_CHICAGO
           if (priv->algorithm == FPI_PRINT_CHICAGO)
             match_result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
@@ -583,6 +600,14 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
     }
   else
 #endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+    {
+      /* goodix-touch extraction ran synchronously in the driver's capture path. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image), NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_TOUCH */
 #ifdef HAVE_GOODIX_CHICAGO
   if (priv->algorithm == FPI_PRINT_CHICAGO)
     {
