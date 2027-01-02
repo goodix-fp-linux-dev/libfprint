@@ -58,6 +58,8 @@ typedef struct
   guint       replies_received;
 } Goodix511Exchange;
 
+#define GOODIX511_CAL_CACHE_PATH "/var/lib/fprint/goodix511-calibration.bin"
+
 struct _FpiDeviceGoodix511
 {
   FpImageDevice parent;
@@ -1364,18 +1366,61 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       break;
 
     case SCAN_CALIBRATE_CAPTURE:
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX511_CAL_CACHE_PATH,
+          .width = GOODIX511_SCAN_WIDTH,
+          .height = GOODIX511_SCAN_HEIGHT,
+        };
+        g_autoptr(GError) cache_err = NULL;
+
+        if (self->calibration_valid)
+          {
+            fpi_ssm_jump_to_state (ssm, SCAN_FDT_DOWN);
+            break;
+          }
+        if (goodix_tls_image_cal_cache_load (&cal_params,
+                                             self->calibration_img,
+                                             &cache_err))
+          {
+            self->calibration_valid = TRUE;
+#if GOODIX511_BEST_OF_N
+            g_clear_object (&self->burst_ref_img);
+            self->burst_ref_img = build_calibration_ref (self);
+#endif
+            fp_dbg ("511 loaded cached baseline from %s", cal_params.path);
+            fpi_ssm_jump_to_state (ssm, SCAN_FDT_DOWN);
+            break;
+          }
+        g_clear_error (&cache_err);
+      }
       start_capture (ssm);
       break;
 
     case SCAN_CALIBRATE_STASH:
-      memcpy (self->calibration_img, self->last_frame,
-              sizeof (self->calibration_img));
-      self->calibration_valid = TRUE;
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX511_CAL_CACHE_PATH,
+          .width = GOODIX511_SCAN_WIDTH,
+          .height = GOODIX511_SCAN_HEIGHT,
+        };
+        g_autoptr(GError) save_err = NULL;
+
+        memcpy (self->calibration_img, self->last_frame,
+                sizeof (self->calibration_img));
+        self->calibration_valid = TRUE;
+        if (!goodix_tls_image_cal_cache_save (&cal_params,
+                                              self->calibration_img,
+                                              &save_err))
+          fp_dbg ("511 could not cache baseline %s: %s",
+                  cal_params.path, save_err ? save_err->message : "unknown");
+      }
 #if GOODIX511_BEST_OF_N
       /* First-frame MAD reference; rebuilt per scan. */
       g_clear_object (&self->burst_ref_img);
       self->burst_ref_img = build_calibration_ref (self);
 #endif
+      fpi_ssm_next_state (ssm);
       break;
 
     case SCAN_FDT_DOWN:

@@ -52,6 +52,8 @@ typedef struct
   guint       timeout_ms;
 } Goodix581aExchange;
 
+#define GOODIX581A_CAL_CACHE_PATH "/var/lib/fprint/goodix581a-calibration.bin"
+
 struct _FpiDeviceGoodix581a
 {
   FpImageDevice parent;
@@ -1522,6 +1524,24 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
           fpi_ssm_next_state (ssm);
           return;
         }
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX581A_CAL_CACHE_PATH,
+          .width = GOODIX581A_WIDTH,
+          .height = GOODIX581A_HEIGHT,
+        };
+        g_autofree guint16 *cached = g_new (guint16, GOODIX581A_FRAME_SIZE);
+        g_autoptr(GError) cache_err = NULL;
+
+        if (goodix_tls_image_cal_cache_load (&cal_params, cached, &cache_err))
+          {
+            self->calibration_img = g_steal_pointer (&cached);
+            fp_dbg ("581a loaded cached baseline from %s", cal_params.path);
+            fpi_ssm_jump_to_state (ssm, SCAN_ARM_TOUCH);
+            return;
+          }
+        g_clear_error (&cache_err);
+      }
       fp_dbg ("581a: Reading ambient baseline...");
       start_capture (ssm, self->get_image_mode1,
                      sizeof (self->get_image_mode1));
@@ -1529,9 +1549,22 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
 
     case SCAN_CALIBRATE_STASH:
       {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX581A_CAL_CACHE_PATH,
+          .width = GOODIX581A_WIDTH,
+          .height = GOODIX581A_HEIGHT,
+        };
+        g_autoptr(GError) save_err = NULL;
+
         g_free (self->calibration_img);
-        self->calibration_img = g_memdup2 (self->last_frame,
-                                           sizeof (self->last_frame));
+        self->calibration_img = g_malloc (sizeof (self->last_frame));
+        memcpy (self->calibration_img, self->last_frame,
+                sizeof (self->last_frame));
+        if (!goodix_tls_image_cal_cache_save (&cal_params,
+                                              self->calibration_img,
+                                              &save_err))
+          fp_dbg ("581a could not cache baseline %s: %s",
+                  cal_params.path, save_err ? save_err->message : "unknown");
       }
       fp_dbg ("581a: Ambient baseline acquired successfully!");
       fpi_ssm_next_state (ssm);

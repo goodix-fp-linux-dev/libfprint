@@ -2,7 +2,7 @@
 
 Branch: `goodix-tls-unification` (`libfprint`)  
 Hardware: Goodix GF3206/GF3208 (`27c6:55a2`), physical sensor `176×54` (cropped to `168×48` stripe)  
-Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave matcher, `sha256: 1f34be4a7dd3344d73abe7307f535ffd39ef074bbfc13e7d39ae0f7f0f5a6be6`)
+Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave matcher, `sha256: 22376a8199aeb3ee446f67d8a83b4dc8fdec5e0aac7f6ec39c955611f31e8245`)
 
 ---
 
@@ -16,7 +16,10 @@ Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave m
 | `2ec2299` | `fix(goodix55a2,fpi-device)`: best-frame touch selection over 3 polls for marginal touches, `16` enroll stages (`GOODIX_ENCLAVE_ENROLL_MAX_FRAMES`), and `g_usb_device_close()` on error in `fpi_device_open_complete()` |
 | `0a129d8` | Persistent calibration cache (`/var/lib/fprint/goodix55a2-calibration.bin`), keep cached baseline when validation deviates during open, and `calibration_baseline_looks_empty()` guard |
 | `317fa83` | `fix(goodix-enclave)`: signed 2D rigid-vector consistency (`θ` and `θ+π`) + `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.25` |
-| *(this commit)* | `fix(goodix-enclave)`: increase `GOODIX_ENCLAVE_MAX_FEATURES` `60 → 96` and pair cap `32 → 48` (keeping `NMS=6`, `threshold=0.25`) |
+| `e36955e` | `fix(goodix-enclave)`: increase `GOODIX_ENCLAVE_MAX_FEATURES` `60 → 96` and pair cap `32 → 48` (keeping `NMS=6`, `threshold=0.25`) |
+| `08d6b45` | `tools(goodix55a2)`: add read-only POV probe (`tools/goodix55a2/pov_probe.py`) and document POV protocol |
+| `6e87f5b` | `feat(goodix-tls)`: lift shared calibration cache into `goodix-tls-image.{h,c}`, fix `goodix5125` Chicago `ImageBase` capture, and add missing `openssl` entries in `meson.build` |
+| *(this commit)* | `feat(goodix-tls)`: wire shared calibration cache into `goodix55x4`, `goodix5f10`, `goodix511`, and `goodix581a`; fix `SCAN_CALIBRATE_STASH` stalls (`5f10`, `511`), `g_memdup2` (`581a`), and `G_GSIZE_FORMAT` (`55x4`); tag `goodix-55a2-stable-2027-01-02` |
 
 *(An older unused copy exists at `/usr/local/lib64/libfprint-2.so.2.0.0`, Jan 1 16:24; `ldconfig` and `fprintd` load `/usr/lib64/libfprint-2.so.2.0.0`.)*
 
@@ -191,3 +194,32 @@ Added read-only [pov_probe.py](file:///home/sugeethjsa/goodix-work/libfprint/too
 2. Record the exact non-`0xff` `0xD6` reply and `0xD2` packet framing (likely `0xB2` TLS image record after `0xD0`/`0xD4`).
 3. Note whether `0xAC` persists across cold boot from Windows or needs to be sent by Linux during `dev_close()` / suspend.
 4. Once confirmed, wire single-use POV consumption into `goodix55a2.c` (`dev_open()` after TLS + cached baseline → `0xD6` → `0xD2` → decrypt/flat-field/crop/extract `self->pov_probe` → submit once on first `verify`/`identify`).
+
+---
+
+## 10. Shared Calibration Cache Rollout (Stable Checkpoint `goodix-55a2-stable-2027-01-02`)
+
+Before starting work on a unified Goodix touch matcher to supersede NBIS, the working `goodix55a2` enclave touch pipeline and the shared calibration cache rollout are checkpointed under annotated tag **`goodix-55a2-stable-2027-01-02`**.
+
+### Shared API (`6e87f5b`)
+- Added `GoodixTlsCalCacheParams`, `goodix_tls_image_baseline_looks_empty()`, and `goodix_tls_image_cal_cache_{load,save}()` in `libfprint/drivers/goodix-tls-image.{h,c}` (default magic `"GXTLSCL1"`, mode `0600`).
+- Refactored `goodix55a2.c` to use the shared helper (preserving magic `"GX55A2CL"` and `min_empty_mean = 1900.0`, `max_empty_std = 210.0`).
+- Fixed `goodix5125.c` to capture/cache a dedicated no-finger `ImageBase` during `dev_open()` instead of seeding `goodix_chicago_new_preprocessor()` from a finger-on `self->last_frame`.
+- Added missing `openssl` helper entries for `goodix5125`, `goodix53xd`, and `goodix5f10` in `meson.build`.
+- Added `/goodix-tls-image/cal-cache` unit test in `tests/test-goodix55a2.c`.
+
+### Drivers Wired to Shared Cache (This Commit)
+All four use default magic `"GXTLSCL1"` with `min_empty_mean = 0.0, max_empty_std = 0.0` until real empty-sensor statistics are measured on hardware:
+
+| Driver | Dimensions | Cache Path | Additional Fixes |
+|---|---|---|---|
+| `goodix55x4.c` | `56×176` | `/var/lib/fprint/goodix55x4-calibration.bin` | Fixed `G_GSIZE_FORMAT` warning (`(gsize) self->rx_buffer->len`) |
+| `goodix5f10.c` | `176×54` | `/var/lib/fprint/goodix5f10-calibration.bin` | **Fixed missing `fpi_ssm_next_state (ssm);` stall** in `SCAN_CALIBRATE_STASH` |
+| `goodix511.c` | `88×80` | `/var/lib/fprint/goodix511-calibration.bin` | **Fixed missing `fpi_ssm_next_state (ssm);` stall** in `SCAN_CALIBRATE_STASH`; rebuilds `burst_ref_img` on cache hit |
+| `goodix581a.c` | `80×64` | `/var/lib/fprint/goodix581a-calibration.bin` | Replaced `g_memdup2()` (`GLIB_VERSION_2_56` mismatch) with `g_malloc` + `memcpy` |
+
+### Verification at Tag `goodix-55a2-stable-2027-01-02`
+- `build-enclave-install` (`goodix55a2,goodix55x4`, `-Dgoodix55a2-matcher=enclave`): **`12/12` passed, `0` failed, `21` skipped**.
+- `build-all-fix` (all Goodix drivers): **`18/18` passed, `0` failed, `21` skipped**.
+- Installed `/usr/lib64/libfprint-2.so.2.0.0` matches `build-enclave-install`: `sha256: 22376a8199aeb3ee446f67d8a83b4dc8fdec5e0aac7f6ec39c955611f31e8245`.
+- `fprintd.service`: unmasked and active.

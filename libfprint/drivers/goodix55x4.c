@@ -69,6 +69,8 @@ typedef struct
   guint       replies_received;
 } Goodix55x4Exchange;
 
+#define GOODIX55X4_CAL_CACHE_PATH "/var/lib/fprint/goodix55x4-calibration.bin"
+
 struct _FpiDeviceGoodix55x4
 {
   FpImageDevice parent;
@@ -192,7 +194,7 @@ exchange_consume_reply (FpiSsm *ssm)
         {
           fp_warn ("55x4: discarding %" G_GSIZE_FORMAT
                    " unexpected bytes after reply",
-                   self->rx_buffer->len);
+                   (gsize) self->rx_buffer->len);
           g_byte_array_set_size (self->rx_buffer, 0);
         }
       fpi_ssm_mark_completed (ssm);
@@ -1386,6 +1388,29 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       break;
 
     case SCAN_EMPTY_CAPTURE:
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX55X4_CAL_CACHE_PATH,
+          .width = GOODIX55X4_WIDTH,
+          .height = GOODIX55X4_HEIGHT,
+        };
+        g_autoptr(GError) cache_err = NULL;
+
+        if (self->empty_valid)
+          {
+            fpi_ssm_jump_to_state (ssm, SCAN_FDT_DOWN);
+            break;
+          }
+        if (goodix_tls_image_cal_cache_load (&cal_params, self->empty_img,
+                                             &cache_err))
+          {
+            self->empty_valid = TRUE;
+            fp_dbg ("55x4 loaded cached baseline from %s", cal_params.path);
+            fpi_ssm_jump_to_state (ssm, SCAN_FDT_DOWN);
+            break;
+          }
+        g_clear_error (&cache_err);
+      }
       /* Empty calibration frame: fdt_up is implicit (the fork reads the
        * image straight after fdt_mode in this port's flow; the empty
        * frame is captured via the same 0x20 capture sub-SSM). */
@@ -1393,8 +1418,21 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       break;
 
     case SCAN_EMPTY_STASH:
-      memcpy (self->empty_img, self->last_frame, sizeof (self->empty_img));
-      self->empty_valid = TRUE;
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX55X4_CAL_CACHE_PATH,
+          .width = GOODIX55X4_WIDTH,
+          .height = GOODIX55X4_HEIGHT,
+        };
+        g_autoptr(GError) save_err = NULL;
+
+        memcpy (self->empty_img, self->last_frame, sizeof (self->empty_img));
+        self->empty_valid = TRUE;
+        if (!goodix_tls_image_cal_cache_save (&cal_params, self->empty_img,
+                                              &save_err))
+          fp_dbg ("55x4 could not cache baseline %s: %s",
+                  cal_params.path, save_err ? save_err->message : "unknown");
+      }
       fpi_ssm_next_state (ssm);
       break;
 
