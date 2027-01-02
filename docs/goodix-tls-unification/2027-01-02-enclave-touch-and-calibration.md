@@ -14,7 +14,8 @@ Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave m
 | `8184176` | `fix(goodix55a2)`: restore `GOODIX55A2_CAPTURE_INTERVAL_MS` to `56 ms` |
 | `6e8eb74` | `fix(goodix)`: Windows validation audit fixes (17 files) + switch `HAVE_GOODIX_ENCLAVE` path to `FP_SCAN_TYPE_PRESS` single `168×48` touch mode (`GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.45`) |
 | `2ec2299` | `fix(goodix55a2,fpi-device)`: best-frame touch selection over 3 polls for marginal touches, `16` enroll stages (`GOODIX_ENCLAVE_ENROLL_MAX_FRAMES`), and `g_usb_device_close()` on error in `fpi_device_open_complete()` |
-| *(this commit)* | Persistent calibration cache (`/var/lib/fprint/goodix55a2-calibration.bin`), keep cached baseline when validation deviates during open, and `calibration_baseline_looks_empty()` guard |
+| `0a129d8` | Persistent calibration cache (`/var/lib/fprint/goodix55a2-calibration.bin`), keep cached baseline when validation deviates during open, and `calibration_baseline_looks_empty()` guard |
+| *(this commit)* | `fix(goodix-enclave)`: signed 2D rigid-vector consistency (`θ` and `θ+π`) + `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.25` |
 
 *(An older unused copy exists at `/usr/local/lib64/libfprint-2.so.2.0.0`, Jan 1 16:24; `ldconfig` and `fprintd` load `/usr/lib64/libfprint-2.so.2.0.0`.)*
 
@@ -115,3 +116,25 @@ Results:
 - **Previous USB disconnect issue (Jan 1):** stochastic disconnect inside `0x20` (`C_IMG`) even on standalone Python bridge; has not recurred since booting Windows and returning on Jan 2.
 - **Test coverage:** `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.45` is calibrated on one user's `27c6:55a2` captures (51 touch frames, 3 wrong fingers) and still needs broader multi-finger validation.
 - **Cleanup note:** if ever needing to force fresh recalibration, delete `/var/lib/fprint/goodix55a2-calibration.bin`.
+
+---
+
+## 7. Signed 2D Rigid-Vector Matcher Upgrade (`threshold = 0.25`)
+
+Replaced scalar distance consistency (`fabs(da - db) <= tol`) in `score_subtemplate()` (`goodix-enclave.c`) with signed 2D rotated-vector consistency (`R(θ) * (pb - pb0) ≈ (pa - pa0)` for both `θ` and `θ + π`), recovering the modal Q12 orientation offset from the 9-bin histogram.
+
+### Offline Stress Test (Unmodified Production `goodix-enclave.c`, `threshold = 0.25`)
+- **Wrong-finger pairs** (`53 genuine × 28 wrong × 2 dirs = 2,968`): `nonzero = 3/2,968`, **max `0.2024`**, **`0/2,968 ≥ 0.25`**.
+- **Random noise pairs** (`50 × 28 = 1,400`): **`0/1,400` nonzero, max `0.0000`**.
+- **Genuine live touches (`V1+V2+V3 = 23`):** **`17/23`** (`V1 6/10`, `V2 7/8`, `V3 4/5`; **`17/21 = 81%`** on non-partial presses).
+
+### Live Verification (`rigid-debug.log`, no re-enroll, `sha256: c3020c1e…`)
+- **Normal taps (#1, #3, #7):** **`3/3` matched** (`0.385`, `0.318`, `0.324`).
+- **Pre-resting taps (#2, #4, #5, #6):** **`2/4` matched** (`#5 = 0.385`, `#6 = 0.320`); misses were the heaviest presses (`#2` `dev 1150.4 → 0.000`, `#4` `dev 927.5 → 0.203`).
+- **Wrong fingers (#8–#11):** **`4/4` rejected — literal `0.000` across all `64` subtemplate comparisons**.
+- **0** calibration errors, **0** `already open` errors, **0** `verify-finger-not-centered`, **0** USB disconnects.
+
+### Next Recall Levers (if pushing past ~80–85%)
+1. **Heavy-press distortion:** inspect `rigid_dumps/touch_01.pgm` (`dev 1150.4`) and `touch_03.pgm` (`dev 927.5`) — test whether skin squash shifts keypoints or flattens contrast, and whether a slightly wider `tol` (e.g. `4.5–5.0 px`) or `1-way 1-to-1` pairing recovers `#2`/`#4` without raising impostor max.
+2. **Broader enrollment coverage:** `20–24` subtemplates or merging high-confidence verified presses into the gallery (adaptive enrollment, like Windows Hello).
+3. **1 silent retry on first `no-match`** while the finger remains pressed.
