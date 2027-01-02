@@ -80,7 +80,12 @@ goodix_tls_image_calibration_stable (const guint16 *frames,
                                      gdouble        maximum_mean_deviation,
                                      GError       **error)
 {
-  g_autofree gdouble *frame_deviations = g_new (gdouble, frame_count);
+  g_autofree gdouble *frame_deviations = NULL;
+
+  if (frame_count == 0)
+    return FALSE;
+
+  frame_deviations = g_new (gdouble, frame_count);
 
   for (guint frame = 0; frame < frame_count; frame++)
     {
@@ -98,7 +103,7 @@ goodix_tls_image_calibration_stable (const guint16 *frames,
             count++;
           }
 
-      frame_deviations[frame] = (gdouble) deviation / count;
+      frame_deviations[frame] = count ? (gdouble) deviation / count : 0.0;
     }
 
   qsort (frame_deviations, frame_count, sizeof (*frame_deviations),
@@ -146,7 +151,12 @@ goodix_tls_image_flat_field_fit (const guint16 *frame,
   double variance = 0, covariance = 0;
   double a, b;
   double min = G_MAXDOUBLE, max = -G_MAXDOUBLE;
-  g_autofree double *residual = g_new (double, count);
+  g_autofree double *residual = NULL;
+
+  if (count == 0)
+    return;
+
+  residual = g_new (double, count);
 
   for (gsize i = 0; i < count; i++)
     {
@@ -199,12 +209,19 @@ percentile_from_histogram (const guint *histogram,
                            guint        count,
                            gdouble      percentile)
 {
-  gdouble rank = (count - 1) * percentile;
-  guint lower_rank = floor (rank);
-  guint upper_rank = ceil (rank);
+  gdouble rank;
+  guint lower_rank;
+  guint upper_rank;
   guint seen = 0;
   guint lower = 0;
   guint upper = 0;
+
+  if (count == 0)
+    return 0.0;
+
+  rank = (count - 1) * percentile;
+  lower_rank = floor (rank);
+  upper_rank = ceil (rank);
 
   for (guint value = 0; value <= GOODIX_TLS_IMAGE_MAX_VALUE; value++)
     {
@@ -293,8 +310,8 @@ goodix_tls_image_finger_metrics (const guint16 *frame,
         count++;
       }
 
-  *mean = (gdouble) sum / count;
-  *active_fraction = (gdouble) active / count;
+  *mean = count ? (gdouble) sum / count : 0.0;
+  *active_fraction = count ? (gdouble) active / count : 0.0;
 }
 
 void
@@ -305,16 +322,23 @@ goodix_tls_image_percentile_stretch (guint8 *img,
 {
   guint hist[256] = { 0 };
   guint lo = 0, hi = 255, cum = 0;
+  gboolean have_lo = FALSE;
 
   g_return_if_fail (img != NULL);
+
+  if (n == 0)
+    return;
 
   for (guint i = 0; i < n; i++)
     hist[img[i]]++;
   for (guint v = 0; v < 256; v++)
     {
       cum += hist[v];
-      if (lo == 0 && cum >= (guint) (n * lo_percentile / 100.0))
-        lo = v;
+      if (!have_lo && cum >= (guint) (n * lo_percentile / 100.0))
+        {
+          lo = v;
+          have_lo = TRUE;
+        }
       if (cum >= (guint) (n * hi_percentile / 100.0))
         {
           hi = v;
@@ -580,15 +604,20 @@ goodix_tls_image_ridge_validity (const guint8 *img,
   gdouble var = 0.0;
   gdouble best = 0.0;
 
-  for (gsize i = 0; i < (gsize) width * height; i++)
+  gsize total = (gsize) width * height;
+
+  if (total == 0)
+    return 0.0;
+
+  for (gsize i = 0; i < total; i++)
     mean += img[i];
-  mean /= (gdouble) width * height;
-  for (gsize i = 0; i < (gsize) width * height; i++)
+  mean /= (gdouble) total;
+  for (gsize i = 0; i < total; i++)
     {
       gdouble d = img[i] - mean;
       var += d * d;
     }
-  var /= (gdouble) width * height;
+  var /= (gdouble) total;
   if (var < 1e-6)
     return 0.0;
 

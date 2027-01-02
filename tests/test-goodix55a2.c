@@ -1941,6 +1941,35 @@ test_recovery_constants (void)
   g_assert_cmpuint (GOODIX55A2_SCAN_RECOVERY_DELAY_MS, ==, 250);
 }
 
+static void
+test_audit_regressions (void)
+{
+  /* A-04: short buffer must not OOB-read for section >= 1. */
+  g_autoptr(GByteArray) short_cfg = g_byte_array_sized_new (3);
+  guint8 three[3] = { 0x00, 0x01, 0x01 };
+  g_byte_array_append (short_cfg, three, 3);
+  g_assert_cmpint (goodix_tls_config_find_entry (short_cfg, 1, 0x5c), ==, -1);
+  g_assert_cmpint (goodix_tls_config_find_entry (short_cfg, 4, 0x5c), ==, -1);
+
+  /* A-07: percentile_stretch must preserve lo == 0 when true p5 == 0. */
+  guint8 img[100];
+  for (guint i = 0; i < 60; i++) img[i] = 0;
+  for (guint i = 60; i < 80; i++) img[i] = 10;
+  for (guint i = 80; i < 100; i++) img[i] = 200;
+  goodix_tls_image_percentile_stretch (img, 100, 5.0, 95.0);
+  g_assert_cmpuint (img[0], ==, 0);
+  g_assert_cmpuint (img[60], ==, 12); /* 10 * 255 / 200 = 12, not (10-1)*255/199 */
+
+  /* A-08: zero-count / empty-frame guards must not produce NaN or crash. */
+  gdouble mean = -1.0, active = -1.0;
+  guint16 tiny[4] = { 1, 2, 3, 4 };
+  goodix_tls_image_finger_metrics (tiny, 2, 2, 1, 10, &mean, &active);
+  g_assert_cmpfloat (mean, ==, 0.0);
+  g_assert_cmpfloat (active, ==, 0.0);
+  g_assert_cmpfloat (goodix_tls_image_ridge_validity (NULL, 0, 0, 1, 2), ==, 0.0);
+  g_assert_false (goodix_tls_image_calibration_stable (NULL, 0, 2, 2, 1, 4, tiny, 24.0, NULL));
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -2045,6 +2074,8 @@ main (int argc, char *argv[])
                    test_recovery_classifier);
   g_test_add_func ("/goodix55a2/recovery/constants",
                    test_recovery_constants);
+  g_test_add_func ("/goodix55a2/audit/regressions",
+                   test_audit_regressions);
 
   return g_test_run ();
 }

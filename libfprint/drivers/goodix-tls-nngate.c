@@ -32,6 +32,13 @@ features_common (const guint8 *stripe,
   gdouble hf = 0;
   gsize hf_cnt = 0;
 
+  if (n == 0 || !stripe || !out)
+    {
+      if (out)
+        memset (out, 0, sizeof (*out));
+      return;
+    }
+
   for (gsize i = 0; i < n; i++)
     {
       sum += stripe[i];
@@ -41,7 +48,8 @@ features_common (const guint8 *stripe,
   out->mean = sum / n;
   out->active_fraction = (gdouble) active / (gdouble) n;
 
-  sorted = g_memdup (stripe, n);
+  sorted = g_malloc (n);
+  memcpy (sorted, stripe, n);
   qsort (sorted, n, sizeof (guint8), compare_guint8);
   out->p95_minus_p5 =
     (gdouble) sorted[(gsize) (0.95 * (n - 1))] -
@@ -58,7 +66,7 @@ features_common (const guint8 *stripe,
                     (gdouble) stripe[y * width + x]);
         hf_cnt++;
       }
-  out->hf_energy = hf / (gdouble) hf_cnt;
+  out->hf_energy = hf_cnt ? (hf / (gdouble) hf_cnt) : 0.0;
 }
 
 void

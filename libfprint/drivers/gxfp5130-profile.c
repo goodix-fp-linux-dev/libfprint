@@ -325,7 +325,8 @@ gxfp5130_plain_scan (const guint8 *buf, gsize len, Gxfp5130PlainSink *sink)
         {
           if (!sink->have_oneframe && pl_len - 5 >= 4 && image_crc_check (pl + 5, pl_len - 5))
             {
-              sink->body = g_memdup (pl + 5, pl_len - 5);
+              sink->body = g_malloc (pl_len - 5);
+              memcpy (sink->body, pl + 5, pl_len - 5);
               sink->body_len = pl_len - 5;
               memcpy (sink->hdr, pl, 5);
               sink->have_oneframe = TRUE;
@@ -343,7 +344,8 @@ gxfp5130_plain_sink_extract (Gxfp5130PlainSink *sink, guint8 out_hdr[5],
   *out_body = NULL; *out_body_len = 0;
   if (out_hdr) memset (out_hdr, 0, 5);
   if (!sink->have_oneframe || !sink->body || sink->body_len == 0) return FALSE;
-  *out_body = g_memdup (sink->body, sink->body_len);
+  *out_body = g_malloc (sink->body_len);
+  memcpy (*out_body, sink->body, sink->body_len);
   *out_body_len = sink->body_len;
   if (out_hdr) memcpy (out_hdr, sink->hdr, 5);
   memset (sink->body, 0, sink->body_len);

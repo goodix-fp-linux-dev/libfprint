@@ -25,7 +25,7 @@ goodix_tls_config_find_entry (GByteArray *config,
 {
   guint base, size, i;
 
-  if (config->len < 3)
+  if (!config || 2u + (guint) section * 2u >= config->len)
     return -1;
   base = config->data[1 + section * 2];
   size = config->data[2 + section * 2];
@@ -45,6 +45,8 @@ goodix_tls_config_fix_checksum (GByteArray *config)
 {
   guint sum = 0xa5a5;
   gsize i;
+
+  g_return_if_fail (config != NULL && config->len >= 2);
 
   for (i = 0; i + 2 < config->len; i += 2)
     sum = (sum + FP_READ_UINT16_LE (config->data + i)) & 0xffff;

@@ -292,7 +292,7 @@ unproto_packet (const uint8_t *outer, size_t outer_len, uint8_t expect_cmd,
     /* inner[1..2] = payload length + 1; checksum sits at 2 + that value. */
     size_t plen_field = (size_t) inner[1] | ((size_t) inner[2] << 8);
     size_t cksum_idx = 2 + plen_field;
-    if (cksum_idx >= inner_len ||
+    if (plen_field < 1 || cksum_idx >= inner_len ||
         inner[cksum_idx] !=
             (uint8_t) (0xAA - sum8 (inner, cksum_idx))) {
         fprintf (stderr, "bad inner checksum\n");
@@ -730,7 +730,7 @@ arm_reset_request (void)
     snprintf (tmp_path, sizeof tmp_path, "%s.tmp",
               GOODIX55A2_PSK_RESET_REQUEST_PATH);
 
-    int fd = open (tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int fd = open (tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) {
         fprintf (stderr, "cannot create %s: %s\n", tmp_path,
                  strerror (errno));

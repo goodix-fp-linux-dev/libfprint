@@ -133,7 +133,13 @@ goodix_tls_session_feed (GoodixTlsSession *session,
                          gsize             length,
                          GError          **error)
 {
-  if (BIO_write (session->rbio, data, length) != (gint) length)
+  if (length > (gsize) G_MAXINT)
+    {
+      g_set_error_literal (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                           "TLS record exceeds maximum BIO write size");
+      return FALSE;
+    }
+  if (BIO_write (session->rbio, data, (gint) length) != (gint) length)
     {
       g_propagate_error (error, openssl_error ("Failed to feed TLS session"));
       return FALSE;
@@ -199,12 +205,21 @@ goodix_tls_session_read (GoodixTlsSession *session,
                          gsize             max_length,
                          GError          **error)
 {
-  gint length = SSL_read (session->ssl, buffer, (gint) max_length);
+  gint to_read = (gint) MIN (max_length, (gsize) G_MAXINT);
+  gint length;
+  int ssl_error;
 
+  if (to_read == 0)
+    return 0;
+
+  length = SSL_read (session->ssl, buffer, to_read);
   if (length > 0)
     return length;
 
-  if (SSL_get_error (session->ssl, length) == SSL_ERROR_WANT_READ)
+  ssl_error = SSL_get_error (session->ssl, length);
+  if (ssl_error == SSL_ERROR_WANT_READ ||
+      ssl_error == SSL_ERROR_WANT_WRITE ||
+      ssl_error == SSL_ERROR_ZERO_RETURN)
     return 0;
 
   g_propagate_error (error, openssl_error ("Failed to decrypt TLS data"));

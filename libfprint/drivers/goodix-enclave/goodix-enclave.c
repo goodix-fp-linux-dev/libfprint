@@ -125,14 +125,11 @@ static const gint16 cordic_lut[13] = {
 gint32
 goodix_enclave_atan2 (gint32 y, gint32 x)
 {
-  if (x == 0 && y == 0)
-    return 0;
-
   gint64 ax = x < 0 ? -(gint64)x : (gint64)x;
   gint64 ay = y < 0 ? -(gint64)y : (gint64)y;
 
   if (ay == 0)
-    return x < 0 ? ENCLAVE_PI_Q12 : 0;
+    return x > 0 ? 0 : ENCLAVE_PI_Q12; /* (0,0) and (-x,0) -> 0x3244 (GEA 0xBC960) */
   if (ax == 0)
     return y < 0 ? -ENCLAVE_HALF_PI_Q12 : ENCLAVE_HALF_PI_Q12;
 
@@ -163,23 +160,31 @@ goodix_enclave_atan2 (gint32 y, gint32 x)
   return ang;
 }
 
-/* ---- Quality core (FUN_1800270c0 mode-bias table + clamp) ---- */
+/* ---- Quality core (simplified; mode-bias table + clamp match FUN_1800270c0) ----
+ * NOTE: Full GEA 0x92430 parity (0xB4770 morph mask, 0x92250 raw score,
+ * 0x927C0 variance scaling, gap attenuation) is still open. Flat low-contrast
+ * images are rejected (matching GEA 0x92430 on all_121/all_180/all_255). */
 gint
 goodix_enclave_quality (const guint8 *img, guint w, guint h, guint mode, gint *cov)
 {
   guint64 count = 0;
   guint64 total = (guint64)w * h;
+  guint8 min_v = 255, max_v = 0;
 
-  for (guint64 i = 0; i < total; i++)
-    if (img[i] > 0x78)
+  for (guint64 i = 0; i < total; i++) {
+    guint8 v = img[i];
+    if (v > 0x78)
       count++;
+    if (v < min_v) min_v = v;
+    if (v > max_v) max_v = v;
+  }
 
-  /* FUN_180045af0 returns (count<<16)/pixel_count; coverage = that *100>>16 */
-  gint coverage_raw = total ? (gint)((count << 16) / total) : 0;
+  gboolean flat = (total == 0) || ((gint)max_v - (gint)min_v < 8);
+  gint coverage_raw = (!flat && total) ? (gint)((count << 16) / total) : 0;
   if (cov)
     *cov = (coverage_raw * 100) >> 16;
 
-  gint score = total ? (gint)((count * 100) / total) : 0;
+  gint score = (!flat && total) ? (gint)((count * 100) / total) : 0;
   guint bias_key = (mode >> 3) & 0x3f;
   switch (bias_key) {
     case 0: case 2: case 9: case 10: score -= 1; break;
@@ -412,7 +417,7 @@ goodix_enclave_extract_features (const guint16 *raw, guint w, guint h,
 
   GArray *cands = g_array_new (FALSE, FALSE, sizeof (EnclaveCand));
   guint margin = (w >= 16 && h >= 16) ? 4 : 1;
-  gboolean filter_zero_bg = (w >= 120 && h >= 120);
+  gboolean filter_zero_bg = (w >= 120 && h >= 24);
 
   for (guint y = margin; y + margin < h; y++) {
     for (guint x = margin; x + margin < w; x++) {
@@ -581,23 +586,25 @@ goodix_enclave_template_free (GoodixEnclaveTemplate *tpl)
 
 /* ---- FUN_18002ea60: orientation residual wrap + 9-bin modal recenter ---- */
 static gint16
-wrap_half_pi (gint32 d)
+wrap_angle_q12 (gint32 d, gint32 range)
 {
-  if (d > ENCLAVE_HALF_PI_Q12)
-    d -= ENCLAVE_PI_Q12;
-  else if (d < -ENCLAVE_HALF_PI_Q12)
-    d += ENCLAVE_PI_Q12;
+  gint32 period = range * 2;
+  if (d > range)
+    d -= period;
+  else if (d < -range)
+    d += period;
   return (gint16)d;
 }
 
 static void
-enclave_recenter_residuals (gint16 *residuals, guint count)
+enclave_recenter_residuals (gint16 *residuals, guint count, gboolean half_pi_mode)
 {
   if (count == 0)
     return;
+  gint32 range = half_pi_mode ? ENCLAVE_HALF_PI_Q12 : ENCLAVE_PI_Q12;
   gint hist[9] = { 0 };
   for (guint i = 0; i < count; i++) {
-    gint bin = ((gint)(residuals[i] + ENCLAVE_HALF_PI_Q12) * 9) / (ENCLAVE_HALF_PI_Q12 * 2);
+    gint bin = ((gint)(residuals[i] + range) * 9) / (range * 2);
     if (bin < 0) bin = 0;
     if (bin > 8) bin = 8;
     hist[bin]++;
@@ -606,9 +613,9 @@ enclave_recenter_residuals (gint16 *residuals, guint count)
   for (gint b = 1; b < 9; b++)
     if (hist[b] > hist[best_bin])
       best_bin = b;
-  gint offset = ((best_bin - 4) * ENCLAVE_HALF_PI_Q12 * 2 + 4) / 9;
+  gint offset = ((best_bin - 4) * range * 2 + 4) / 9;
   for (guint i = 0; i < count; i++)
-    residuals[i] = wrap_half_pi ((gint32)residuals[i] - offset);
+    residuals[i] = wrap_angle_q12 ((gint32)residuals[i] - offset, range);
 }
 
 /* ---- FUN_18002fd30: iterative farthest-from-mean outlier filter ---- */
@@ -742,15 +749,16 @@ score_subtemplate (const GoodixEnclaveFeature *a, guint na,
   if (n_pairs > 32)
     n_pairs = 32;
 
-  /* 2. Orientation residual recentering (FUN_18002ea60) + outlier filter (FUN_18002fd30). */
+  /* 2. Orientation residual recentering (FUN_18002ea60, half_pi_mode=TRUE)
+   *    + outlier filter (FUN_18002fd30). */
   gint16 residuals[32];
   gint keep[32];
   for (guint k = 0; k < n_pairs; k++) {
     gint32 oa = (gint16)a[pairs[k].ia].orientation;
     gint32 ob = (gint16)b[pairs[k].ib].orientation;
-    residuals[k] = wrap_half_pi (oa - ob);
+    residuals[k] = wrap_angle_q12 (oa - ob, ENCLAVE_HALF_PI_Q12);
   }
-  enclave_recenter_residuals (residuals, n_pairs);
+  enclave_recenter_residuals (residuals, n_pairs, TRUE);
   enclave_filter_correspondences (residuals, keep, n_pairs, 0x200, 0x3044);
 
   /* Require tight residual coherence around modal rotation. */

@@ -260,14 +260,14 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   if (priv->algorithm == FPI_PRINT_ENCLAVE)
     {
       /* No async extraction ran for enclave; skip the finish call. */
-      goto chicago_done;
+      goto sync_extract_done;
     }
 #endif /* HAVE_GOODIX_ENCLAVE */
 #ifdef HAVE_GOODIX_CHICAGO
   if (priv->algorithm == FPI_PRINT_CHICAGO)
     {
       /* No async extraction ran for Chicago; skip the finish call. */
-      goto chicago_done;
+      goto sync_extract_done;
     }
 #endif /* HAVE_GOODIX_CHICAGO */
   if (!fp_image_detect_minutiae_finish (image, res, &error))
@@ -287,7 +287,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Minutiae detection failed, please retry");
     }
 
-chicago_done:
+sync_extract_done:
   action = fpi_device_get_current_action (device);
 
   if (action == FPI_DEVICE_ACTION_CAPTURE)
@@ -602,8 +602,10 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
                                 self);
     }
 
-  /* XXX: This is wrong if we add support for raw capture mode. */
-  fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);
+  /* Synchronous matchers (enclave/chicago) complete and may begin
+   * deactivating inside fpi_image_device_minutiae_detected(). */
+  if (priv->state == FPI_IMAGE_DEVICE_STATE_CAPTURE)
+    fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);
 }
 
 /**

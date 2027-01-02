@@ -13,7 +13,10 @@
 
 #include "fpi-device.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
 
@@ -61,6 +64,9 @@ goodix_tls_psk_load_file (const char  *path,
   memset (tmp_hash, 0, sizeof (tmp_hash));
   lines = g_strsplit (contents, "\n", 3);
   if (g_strv_length (lines) < 2 ||
+      (lines[2] != NULL &&
+       *g_strstrip (lines[2]) != '\0' &&
+       lines[2][0] != '#') ||
       !parse_hex_line (lines[0], tmp_psk) ||
       !parse_hex_line (lines[1], tmp_hash))
     {
@@ -112,21 +118,49 @@ gboolean
 goodix_tls_psk_reset_request_present (const char *path,
                                       const char *magic)
 {
-  g_autofree gchar *contents = NULL;
-  gsize length = 0;
+  struct stat st;
+  gchar buf[4097];
+  gint fd;
+  gssize nread;
+  gsize total = 0;
+  gchar *nl;
 
   g_return_val_if_fail (path != NULL && magic != NULL, FALSE);
 
-  /* The token directory is root-only (0700 state directory), so presence
-   * already represents an administrator action; the magic guards against
-   * empty or accidentally-created files. */
-  if (!g_file_get_contents (path, &contents, &length, NULL))
+  /* Open without following symlinks and verify ownership/file type. */
+  fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0)
     return FALSE;
+  if (fstat (fd, &st) != 0 || !S_ISREG (st.st_mode) || st.st_uid != 0 ||
+      st.st_size <= 0 || st.st_size > 4096)
+    {
+      close (fd);
+      return FALSE;
+    }
 
-  if (length == 0 || length > 4096)
-    return FALSE;
+  while (total < (gsize) st.st_size)
+    {
+      nread = read (fd, buf + total, (gsize) st.st_size - total);
+      if (nread < 0)
+        {
+          if (errno == EINTR)
+            continue;
+          close (fd);
+          return FALSE;
+        }
+      if (nread == 0)
+        break;
+      total += (gsize) nread;
+    }
+  close (fd);
+  buf[total] = '\0';
 
-  return g_strstr_len (contents, (gssize) length, magic) != NULL;
+  /* Require exact match on the trimmed first line (not substring). */
+  nl = strchr (buf, '\n');
+  if (nl)
+    *nl = '\0';
+  g_strchomp (buf);
+  return strcmp (buf, magic) == 0;
 }
 
 gboolean

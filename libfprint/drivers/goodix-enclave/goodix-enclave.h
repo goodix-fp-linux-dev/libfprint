@@ -14,7 +14,12 @@
 
 G_BEGIN_DECLS
 
-/* UNVALIDATED: feature record, 0x38 bytes (FUN_180029860/FUN_180027920). */
+/*
+ * Host-only feature record (0x38 bytes).
+ * NOTE: Incompatible with Windows AdapterEnclave/GoodixEngineAdapter records
+ * (Windows stores int16_t orientation at +0x06, not +0x08). Do not pass
+ * serialized Linux templates to Windows or vice versa.
+ */
 typedef struct {
   guint32 x;            /* +0x00, (x+8) & 0xfff0 */
   guint32 y;            /* +0x04, (y+8) & 0xfff0 */
@@ -38,8 +43,11 @@ typedef struct _GoodixEnclaveTemplate GoodixEnclaveTemplate; /* opaque */
 #define GOODIX_ENCLAVE_MAX_FEATURES 60u
 #define GOODIX_ENCLAVE_ENROLL_MIN_FRAMES 12u
 #define GOODIX_ENCLAVE_ENROLL_MAX_FRAMES 16u
-/* UNVALIDATED accept threshold (0..1 scale); documented, not vendor-true. */
-#define GOODIX_ENCLAVE_ACCEPT_THRESHOLD 0.5
+/* Accept threshold (0..1 scale), calibrated on live 27c6:55a2 168x48 single
+ * touch frames (cross-capture genuine max 0.832, 6/12 R0 and 4/12 R2 >= 0.45;
+ * 1128 impostor pairs max 0.390, 0/1128 >= 0.40 and >= 0.45).
+ * Still UNVALIDATED against a multi-finger hardware corpus. */
+#define GOODIX_ENCLAVE_ACCEPT_THRESHOLD 0.45
 
 /* Separable 1D blur, horizontal then vertical, uint16 fixed point.
  * type 6: [21845,21845,21845] sum 65535; type 7: 5-tap sum 65536. */
@@ -48,7 +56,8 @@ void goodix_enclave_blur (const guint16 *src, guint16 *dst,
 /* Sobel Gx/Gy planes plus cross (2*Gx*Gy) and anisotropy (Gx*Gx-Gy*Gy). */
 void goodix_enclave_sobel (const guint8 *src, guint width, guint height,
                            gint32 *gx, gint32 *gy, gint32 *cross, gint32 *aniso);
-/* CORDIC atan2 (FUN_18004cdb0); result biased by -0x3244, scale 0x6488. */
+/* CORDIC atan2 (FUN_18004cdb0); Q12 scale (0x3244 = pi, 0x1922 = pi/2).
+ * Matches GEA 0xBC960 bit-for-bit across all tested pairs incl. (0,0) -> 0x3244. */
 gint32 goodix_enclave_atan2 (gint32 y, gint32 x);
 /* Quality core (FUN_1800270c0): 0..100 score + coverage percent. */
 gint goodix_enclave_quality (const guint8 *img, guint width, guint height,
@@ -65,7 +74,9 @@ gboolean goodix_enclave_enroll (const guint16 *frames, guint frame_count,
 void goodix_enclave_template_free (GoodixEnclaveTemplate *tpl);
 gdouble goodix_enclave_verify (const GoodixEnclaveTemplate *tpl,
                                const guint16 *raw, guint width, guint height);
-/* TLV pack/unpack round-trip only. */
+/* Host-only TLV pack/unpack (NOT wire-compatible with Windows templatePack,
+ * which omits tag 0x86 and uses 0x95 subtemplates + trailing 0x96/0x93/0x94).
+ * CRC-32 matches Windows IEEE 0xEDB88320 exactly. */
 GBytes *goodix_enclave_template_pack (const GoodixEnclaveTemplate *tpl,
                                       GError **error);
 guint goodix_enclave_template_count (const GoodixEnclaveTemplate *tpl);

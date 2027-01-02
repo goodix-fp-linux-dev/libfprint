@@ -21,6 +21,7 @@
  */
 
 #define FP_COMPONENT "goodix53x5"
+#include "fpi-byte-utils.h"
 #include "fpi-log.h"
 
 #include "goodix53x5_proto.h"
@@ -151,7 +152,12 @@ goodix53x5_parse_message (const guint8 *buf,
     }
 
   command_byte = buf[0];
-  message_size = GUINT16_FROM_LE (*(guint16 *) (buf + 1));
+  message_size = FP_READ_UINT16_LE (buf + 1);
+  if (message_size < 1)
+    {
+      fp_warn ("goodix53x5: invalid zero message_size for cmd 0x%02x", command_byte);
+      return FALSE;
+    }
   total_needed = 3 + (gsize) message_size;  /* cmd + size_field + payload + checksum */
 
   /* Reassemble from chunks if needed */
@@ -185,9 +191,9 @@ goodix53x5_parse_message (const guint8 *buf,
       return FALSE;
     }
 
-  /* Verify checksum */
+  /* Verify checksum (0x88 bypass applies only to the NOP preamble). */
   received_checksum = assembled->data[total_needed - 1];
-  if (received_checksum != 0x88)
+  if (!(command_byte == 0x00 && received_checksum == 0x88))
     {
       computed_checksum = 0xAA;
       for (i = 0; i < total_needed - 1; i++)
@@ -338,7 +344,9 @@ replace_value_in_section (guint8 *config,
 static void
 fix_config_checksum (guint8 *config)
 {
-  GByteArray *ba = g_byte_array_new_take (g_memdup (config, 256), 256);
+  guint8 *copy = g_malloc (256);
+  memcpy (copy, config, 256);
+  GByteArray *ba = g_byte_array_new_take (copy, 256);
   goodix_tls_config_fix_checksum (ba);
   memcpy (config, ba->data, 256);
   g_byte_array_free (ba, TRUE);

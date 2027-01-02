@@ -463,8 +463,14 @@ FpiMatchResult
 fpi_print_chicago_match (FpPrint *template, FpPrint *print,
                          gint     threshold, GError **error)
 {
-  (void) threshold;
+  (void) threshold; /* caller passes NBIS bz3_threshold; Chicago uses its own scale */
   gint i;
+  GBytes *probe_bytes;
+  const guint8 *pdata;
+  gsize psize;
+  GoodixChicagoEnrollment *probe_enrollment = NULL;
+  GoodixChicagoSubtemplateView probe_view;
+  guint scored = 0;
 
   if (template->type != FPI_PRINT_CHICAGO || print->type != FPI_PRINT_CHICAGO)
     {
@@ -480,54 +486,60 @@ fpi_print_chicago_match (FpPrint *template, FpPrint *print,
       return FPI_MATCH_ERROR;
     }
 
+  /* Unpack probe once outside the gallery loop. */
+  probe_bytes = g_ptr_array_index (print->prints, 0);
+  pdata = g_bytes_get_data (probe_bytes, NULL);
+  psize = g_bytes_get_size (probe_bytes);
+  probe_enrollment = goodix_chicago_enrollment_unpack (pdata, psize, error);
+  if (!probe_enrollment)
+    return FPI_MATCH_ERROR;
+  if (!goodix_chicago_enrollment_get_subtemplate (probe_enrollment, 0,
+                                                  &probe_view))
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                           "goodix-chicago: probe enrollment has no subtemplate");
+      goodix_chicago_enrollment_free (probe_enrollment);
+      return FPI_MATCH_ERROR;
+    }
+
   for (i = 0; i < template->prints->len; i++)
     {
       GBytes *gallery_bytes = g_ptr_array_index (template->prints, i);
       const guint8 *data = g_bytes_get_data (gallery_bytes, NULL);
       gsize size = g_bytes_get_size (gallery_bytes);
       GoodixChicagoEnrollment *gallery = NULL;
-      GoodixChicagoEnrollment *probe_enrollment = NULL;
-      GoodixChicagoSubtemplateView probe_view;
+      g_autoptr(GError) sub_error = NULL;
       gdouble score;
 
-      gallery = goodix_chicago_enrollment_unpack (data, size, error);
+      gallery = goodix_chicago_enrollment_unpack (data, size, &sub_error);
       if (!gallery)
-        return FPI_MATCH_ERROR;
-      /* The probe print is stored as a packed single-subtemplate
-       * enrollment (see fpi_print_add_from_image), not a live
-       * GoodixChicagoProbe. Unpack it and score gallery-vs-view. */
-      {
-        GBytes *probe_bytes = g_ptr_array_index (print->prints, 0);
-        const guint8 *pdata = g_bytes_get_data (probe_bytes, NULL);
-        gsize psize = g_bytes_get_size (probe_bytes);
-        probe_enrollment = goodix_chicago_enrollment_unpack (pdata, psize, error);
-        if (!probe_enrollment)
-          {
-            goodix_chicago_enrollment_free (gallery);
-            return FPI_MATCH_ERROR;
-          }
-        if (!goodix_chicago_enrollment_get_subtemplate (probe_enrollment, 0,
-                                                        &probe_view))
-          {
-            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                                "goodix-chicago: probe enrollment has no subtemplate");
-            goodix_chicago_enrollment_free (probe_enrollment);
-            goodix_chicago_enrollment_free (gallery);
-            return FPI_MATCH_ERROR;
-          }
-      }
+        {
+          fp_warn ("chicago: skipping corrupt subtemplate %d: %s",
+                   i, sub_error ? sub_error->message : "unpack failed");
+          continue;
+        }
+      scored++;
       score = goodix_chicago_match_score_template_type24 (
         gallery, &probe_view, GOODIX_CHICAGO_RUNTIME_SELECTOR_THRESHOLD);
       score = score > 0 ? (gdouble) score / 100.0 : 0.0;
-      goodix_chicago_enrollment_free (probe_enrollment);
       goodix_chicago_enrollment_free (gallery);
       if (score < 0.0)
-        return FPI_MATCH_ERROR;
+        continue;
       fp_dbg ("chicago score %f", score);
       if (score >= GOODIX_CHICAGO_MATCH_THRESHOLD)
-        return FPI_MATCH_SUCCESS;
+        {
+          goodix_chicago_enrollment_free (probe_enrollment);
+          return FPI_MATCH_SUCCESS;
+        }
     }
 
+  goodix_chicago_enrollment_free (probe_enrollment);
+  if (template->prints->len > 0 && scored == 0)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+                                         "All Chicago gallery subtemplates failed to unpack");
+      return FPI_MATCH_ERROR;
+    }
   return FPI_MATCH_FAIL;
 }
 #endif /* HAVE_GOODIX_CHICAGO */
@@ -539,7 +551,7 @@ FpiMatchResult
 fpi_print_enclave_match (FpPrint *template, FpPrint *print,
                          gint     threshold, GError **error)
 {
-  (void) threshold;
+  (void) threshold; /* caller passes NBIS bz3_threshold; enclave uses [0,1] scale */
   if (template->type != FPI_PRINT_ENCLAVE || print->type != FPI_PRINT_ENCLAVE)
     {
       *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
@@ -552,27 +564,48 @@ fpi_print_enclave_match (FpPrint *template, FpPrint *print,
                                          "New print contains more than one print!");
       return FPI_MATCH_ERROR;
     }
+
+  /* Unpack probe once outside the template loop. */
+  GBytes *pb = g_ptr_array_index (print->prints, 0);
+  GoodixEnclaveTemplate *probe_tpl = goodix_enclave_template_unpack (pb, error);
+  if (!probe_tpl)
+    return FPI_MATCH_ERROR;
+  guint probe_count = 0;
+  const GoodixEnclaveFeature *probe_feats =
+    goodix_enclave_template_features (probe_tpl, &probe_count);
+
   gdouble best_score = 0.0;
+  guint scored = 0;
   for (guint i = 0; i < template->prints->len; i++)
     {
       GBytes *tb = g_ptr_array_index (template->prints, i);
-      GoodixEnclaveTemplate *tpl = goodix_enclave_template_unpack (tb, error);
-      if (!tpl) return FPI_MATCH_ERROR;
-      GBytes *pb = g_ptr_array_index (print->prints, 0);
-      GoodixEnclaveTemplate *probe_tpl = goodix_enclave_template_unpack (pb, error);
-      if (!probe_tpl) { goodix_enclave_template_free (tpl); return FPI_MATCH_ERROR; }
-      guint probe_count = 0;
-      const GoodixEnclaveFeature *probe_feats =
-        goodix_enclave_template_features (probe_tpl, &probe_count);
+      g_autoptr(GError) sub_error = NULL;
+      GoodixEnclaveTemplate *tpl = goodix_enclave_template_unpack (tb, &sub_error);
+      if (!tpl)
+        {
+          fp_warn ("enclave: skipping corrupt subtemplate %u: %s",
+                   i, sub_error ? sub_error->message : "unpack failed");
+          continue;
+        }
+      scored++;
       gdouble score = goodix_enclave_match_features (tpl, probe_feats, probe_count);
       goodix_enclave_template_free (tpl);
-      goodix_enclave_template_free (probe_tpl);
       if (score > best_score)
         best_score = score;
       fp_dbg ("enclave sub[%u] score %f (threshold %f)",
               i, score, GOODIX_ENCLAVE_ACCEPT_THRESHOLD);
       if (score >= GOODIX_ENCLAVE_ACCEPT_THRESHOLD)
-        return FPI_MATCH_SUCCESS;
+        {
+          goodix_enclave_template_free (probe_tpl);
+          return FPI_MATCH_SUCCESS;
+        }
+    }
+  goodix_enclave_template_free (probe_tpl);
+  if (template->prints->len > 0 && scored == 0)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+                                         "All enclave template subtemplates failed to unpack");
+      return FPI_MATCH_ERROR;
     }
   fp_dbg ("enclave best score %f -> FAIL", best_score);
   return FPI_MATCH_FAIL;

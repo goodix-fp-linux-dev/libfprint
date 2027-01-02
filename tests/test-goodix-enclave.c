@@ -31,8 +31,8 @@ test_blur_gauss (void)
 static void
 test_atan2 (void)
 {
-  /* Axes (FUN_18004cdb0: 0x3244 = pi, 0x1922 = pi/2 in Q12). */
-  g_assert_cmpint (goodix_enclave_atan2 (0, 0), ==, 0);
+  /* Axes (FUN_18004cdb0 / GEA 0xBC960: 0x3244 = pi, 0x1922 = pi/2 in Q12). */
+  g_assert_cmpint (goodix_enclave_atan2 (0, 0), ==, 0x3244);
   g_assert_cmpint (goodix_enclave_atan2 (0, 1), ==, 0);
   g_assert_cmpint (goodix_enclave_atan2 (1, 0), ==, 0x1922);
   g_assert_cmpint (goodix_enclave_atan2 (-1, 0), ==, -0x1922);
@@ -54,13 +54,25 @@ static void
 test_quality (void)
 {
   guint8 img[100];
-  memset (img, 0x10, sizeof img); /* below 0x78: 0% */
-  gint cov;
+  gint cov = -1;
+
+  /* Flat images (dark or bright) must be rejected (matches GEA 0x92430). */
+  memset (img, 0x10, sizeof img);
   g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 0, &cov), ==, 1);
+  g_assert_cmpint (cov, ==, 0);
+  memset (img, 0x79, sizeof img);
+  g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 0, &cov), ==, 1);
+  g_assert_cmpint (cov, ==, 0);
   memset (img, 0xff, sizeof img);
-  /* mode 0 bias -1: 100-1=99 */
-  g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 0, &cov), ==, 99);
-  g_assert_cmpint (cov, ==, 100);
+  g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 0, &cov), ==, 1);
+  g_assert_cmpint (cov, ==, 0);
+
+  /* High-contrast image with all pixels > 0x78 except one dark pixel. */
+  memset (img, 0xff, sizeof img);
+  img[0] = 0x00;
+  /* mode 0 bias -1: 99-1=98; cov = (((99<<16)/100)*100)>>16 = 98 */
+  g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 0, &cov), ==, 98);
+  g_assert_cmpint (cov, ==, 98);
   /* mode (8<<3)=64 -> bias key 8 -> +3, clamped at 100 */
   g_assert_cmpint (goodix_enclave_quality (img, 10, 10, 64, &cov), ==, 100);
 }

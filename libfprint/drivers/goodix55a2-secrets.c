@@ -75,14 +75,10 @@ goodix55a2_psk_select (const char  *path,
     {
       memset (psk, 0, GOODIX55A2_PSK_LEN);
       memcpy (hash, zero_psk_hash, GOODIX55A2_PSK_LEN);
-      if (explicit_path)
-        {
-          g_propagate_error (error, g_steal_pointer (&load_error));
-          return FALSE;
-        }
-      fp_warn ("ignoring PSK file %s: %s; falling back to the zero PSK",
-               path, load_error->message);
-      return TRUE;
+      /* Fail closed whenever a key file exists (default or explicit) so a
+       * corrupted or unreadable psk.hex never masquerades as zero-PSK mode. */
+      g_propagate_error (error, g_steal_pointer (&load_error));
+      return FALSE;
     }
 
   fp_info ("using the PSK from %s (the sensor keeps its existing "

@@ -47,6 +47,10 @@
 #define GOODIX55A2_FINGER_OFF_FRACTION 0.12
 #define GOODIX55A2_FINGER_ON_FRAMES 2
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
+#ifdef HAVE_GOODIX_ENCLAVE
+#define GOODIX55A2_TOUCH_MIN_FEATURES 12u
+#define GOODIX55A2_TOUCH_MAX_FRAMES 8u
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 typedef struct
 {
@@ -121,9 +125,6 @@ struct _FpiDeviceGoodix55a2
   guint          swipe_raw_count;
   guint8         last_stripe[GOODIX55A2_STRIPE_PIXELS];
   gboolean       have_last_stripe;
-#ifdef HAVE_GOODIX_ENCLAVE
-  GoodixEnclaveTemplate *enclave_gallery;
-#endif /* HAVE_GOODIX_ENCLAVE */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
@@ -1547,6 +1548,7 @@ clear_swipe_frames (FpiDeviceGoodix55a2 *self)
   self->have_last_stripe = FALSE;
 }
 
+#ifndef HAVE_GOODIX_ENCLAVE
 static void
 append_swipe_frame (FpiDeviceGoodix55a2 *self)
 {
@@ -1593,6 +1595,7 @@ append_swipe_frame (FpiDeviceGoodix55a2 *self)
   self->swipe_frames = g_slist_prepend (self->swipe_frames, frame);
   self->swipe_frame_count++;
 }
+#endif /* !HAVE_GOODIX_ENCLAVE */
 
 static void
 goodix55a2_debug_dump_image (FpImage *image)
@@ -1617,11 +1620,86 @@ goodix55a2_debug_dump_image (FpImage *image)
   g_byte_array_append (buf, (const guint8 *) header, header_len);
   g_byte_array_append (buf, data, data_len);
 
+#ifdef HAVE_GOODIX_ENCLAVE
+  path = g_strdup_printf ("%s/touch_%02u.pgm", dir, dump_index++);
+#else
   path = g_strdup_printf ("%s/swipe_%02u.pgm", dir, dump_index++);
+#endif
   if (g_file_set_contents (path, (const gchar *) buf->data, buf->len, NULL))
-    fp_dbg ("GF3206 dumped swipe image to %s", path);
+    fp_dbg ("GF3206 dumped image to %s", path);
 }
 
+#ifdef HAVE_GOODIX_ENCLAVE
+/*
+ * Windows-style touch capture for the enclave matcher: capture a single
+ * flat-fielded, normalized, cropped 168x48 frame per tap. Enrollment builds
+ * a multi-subtemplate gallery across distinct placements/edges of the finger
+ * (requiring lift-and-tap via AWAIT_FINGER_OFF between stages).
+ */
+static gboolean
+submit_touch_frame (FpiDeviceGoodix55a2 *self)
+{
+  g_autofree guint8 *full = g_malloc (GOODIX55A2_IMAGE_PIXELS);
+  g_autofree guint8 *stripe = g_malloc (GOODIX55A2_STRIPE_PIXELS);
+  g_autofree guint16 *raw12 = g_new (guint16, GOODIX55A2_STRIPE_PIXELS);
+  GoodixEnclaveFeature feats[GOODIX_ENCLAVE_MAX_FEATURES];
+  guint nfeats = 0;
+  g_autoptr(GError) probe_error = NULL;
+  g_autoptr(FpImage) image = NULL;
+  GoodixEnclaveProbe *probe = NULL;
+  GoodixEnclaveTemplate *tpl = NULL;
+  GBytes *packed = NULL;
+  gboolean ok;
+
+  goodix55a2_normalize (self->corrected, full);
+  goodix55a2_crop_stripe (full, stripe);
+  goodix55a2_stripe_contrast (stripe);
+
+  for (gsize i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
+    raw12[i] = (guint16) stripe[i] << 4;
+
+  ok = goodix_enclave_extract_features (raw12, GOODIX55A2_STRIPE_WIDTH,
+                                        GOODIX55A2_STRIPE_HEIGHT,
+                                        feats, &nfeats, &probe_error);
+  if (!ok || nfeats < GOODIX55A2_TOUCH_MIN_FEATURES)
+    {
+      if (probe_error)
+        fp_dbg ("GF3206 enclave touch extract failed: %s", probe_error->message);
+      else
+        fp_dbg ("GF3206 enclave touch too few features (%u < %u); waiting",
+                nfeats, GOODIX55A2_TOUCH_MIN_FEATURES);
+      return FALSE;
+    }
+
+  probe = goodix_enclave_probe_new ();
+  probe->count = nfeats;
+  memcpy (probe->feats, feats, nfeats * sizeof (*feats));
+  tpl = goodix_enclave_template_from_features (feats, nfeats);
+  packed = goodix_enclave_template_pack (tpl, NULL);
+  goodix_enclave_template_free (tpl);
+  if (packed)
+    {
+      gsize plen = g_bytes_get_size (packed);
+      probe->packed_template = g_malloc (plen);
+      memcpy (probe->packed_template, g_bytes_get_data (packed, NULL), plen);
+      probe->packed_len = plen;
+      g_bytes_unref (packed);
+    }
+
+  fp_dbg ("GF3206 enclave extracted %u features from %ux%u touch",
+          nfeats, GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
+
+  image = fp_image_new (GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
+  memcpy (image->data, stripe, GOODIX55A2_STRIPE_PIXELS);
+  fp_image_set_enclave_probe (image, probe);
+  goodix55a2_debug_dump_image (image);
+  image->ppmm = GOODIX55A2_PPMM;
+  image->flags |= FPI_IMAGE_PARTIAL;
+  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
+                                   g_steal_pointer (&image));
+  return TRUE;
+}
+#else
 static void
 submit_swipe (FpiDeviceGoodix55a2 *self)
 {
@@ -1646,73 +1724,13 @@ submit_swipe (FpiDeviceGoodix55a2 *self)
 
   fp_dbg ("GF3206 assembled %u frames into %ux%u",
           frame_count, image->width, image->height);
-#ifdef HAVE_GOODIX_ENCLAVE
-  {
-    /* UNVALIDATED enclave path: extract from the assembled, flat-fielded,
-     * normalized swipe image (self->raw holds a blank finger-off frame at
-     * submit_swipe time). Widen 8-bit grayscale to 12-bit (<< 4) to match
-     * goodix_enclave_extract_features()'s input range. */
-    gsize img_len = 0;
-    const guint8 *img_data = fp_image_get_data (image, &img_len);
-    gsize npix = (gsize) image->width * image->height;
-    g_autofree guint16 *raw12 = NULL;
-    GoodixEnclaveProbe *probe = goodix_enclave_probe_new ();
-    GoodixEnclaveFeature feats[GOODIX_ENCLAVE_MAX_FEATURES];
-    guint nfeats = 0;
-    GError *probe_error = NULL;
-    gboolean ok = FALSE;
-
-    if (img_data && img_len >= npix && npix > 0)
-      {
-        raw12 = g_new (guint16, npix);
-        for (gsize i = 0; i < npix; i++)
-          raw12[i] = (guint16) img_data[i] << 4;
-        ok = goodix_enclave_extract_features (raw12, image->width,
-                                              image->height, feats,
-                                              &nfeats, &probe_error);
-      }
-    if (ok && nfeats >= 4)
-      {
-        probe->count = nfeats;
-        memcpy (probe->feats, feats, nfeats * sizeof (*feats));
-        GoodixEnclaveTemplate *tpl =
-          goodix_enclave_template_from_features (feats, nfeats);
-        GBytes *packed = goodix_enclave_template_pack (tpl, NULL);
-        goodix_enclave_template_free (tpl);
-        if (packed)
-          {
-            probe->packed_template = g_malloc (g_bytes_get_size (packed));
-            memcpy (probe->packed_template, g_bytes_get_data (packed, NULL),
-                    g_bytes_get_size (packed));
-            probe->packed_len = g_bytes_get_size (packed);
-            g_bytes_unref (packed);
-          }
-        fp_dbg ("GF3206 enclave extracted %u features from %ux%u swipe",
-                nfeats, image->width, image->height);
-      }
-    else
-      {
-        /* A bad swipe must not abort the whole enroll: report a retry
-         * so the user swipes again, mirroring the too-short path. */
-        if (probe_error)
-          fp_dbg ("GF3206 enclave extract failed: %s", probe_error->message);
-        else
-          fp_dbg ("GF3206 enclave too few features (%u < 4)", nfeats);
-        g_clear_error (&probe_error);
-        goodix_enclave_probe_free (probe);
-        if (!self->deactivating)
-          fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self), FP_DEVICE_RETRY_TOO_SHORT);
-        return;
-      }
-    fp_image_set_enclave_probe (image, probe);
-  }
-#endif /* HAVE_GOODIX_ENCLAVE */
   goodix55a2_debug_dump_image (image);
   image->ppmm = GOODIX55A2_PPMM;
   image->flags |= FPI_IMAGE_PARTIAL;
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
                                    g_steal_pointer (&image));
 }
+#endif /* HAVE_GOODIX_ENCLAVE */
 
 enum scan_states
 {
@@ -1815,6 +1833,37 @@ scan_run_state (FpiSsm *ssm,
                                 GOODIX55A2_FINGER_OFF_FRACTION;
 
             self->finger_off_count = absent ? self->finger_off_count + 1 : 0;
+#ifdef HAVE_GOODIX_ENCLAVE
+            if (!absent)
+              {
+                self->swipe_raw_count++;
+                if (submit_touch_frame (self))
+                  {
+                    clear_swipe_frames (self);
+                    fpi_ssm_mark_completed (ssm);
+                    return;
+                  }
+                if (self->swipe_raw_count >= GOODIX55A2_TOUCH_MAX_FRAMES)
+                  {
+                    clear_swipe_frames (self);
+                    if (!self->deactivating)
+                      fpi_image_device_retry_scan (
+                        FP_IMAGE_DEVICE (self),
+                        FP_DEVICE_RETRY_CENTER_FINGER);
+                    fpi_ssm_mark_completed (ssm);
+                    return;
+                  }
+              }
+            else if (self->finger_off_count >= GOODIX55A2_FINGER_OFF_FRAMES)
+              {
+                clear_swipe_frames (self);
+                if (!self->deactivating)
+                  fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                               FP_DEVICE_RETRY_CENTER_FINGER);
+                fpi_ssm_mark_completed (ssm);
+                return;
+              }
+#else
             if (!absent)
               {
                 self->swipe_raw_count++;
@@ -1844,6 +1893,7 @@ scan_run_state (FpiSsm *ssm,
                 fpi_ssm_mark_completed (ssm);
                 return;
               }
+#endif /* HAVE_GOODIX_ENCLAVE */
           }
 
         if (self->state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF)
@@ -2236,9 +2286,6 @@ fpi_device_goodix55a2_finalize (GObject *object)
   g_clear_pointer (&self->calibration_frames, g_free);
   g_clear_pointer (&self->baseline, g_free);
   g_clear_pointer (&self->kr_q13, g_free);
-#ifdef HAVE_GOODIX_ENCLAVE
-  g_clear_pointer (&self->enclave_gallery, goodix_enclave_template_free);
-#endif /* HAVE_GOODIX_ENCLAVE */
   g_clear_pointer (&self->raw, g_free);
   g_clear_pointer (&self->corrected, g_free);
   clear_swipe_frames (self);
@@ -2259,7 +2306,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->full_name = "Goodix GF3206";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef HAVE_GOODIX_ENCLAVE
+  device_class->scan_type = FP_SCAN_TYPE_PRESS;
+#else
   device_class->scan_type = FP_SCAN_TYPE_SWIPE;
+#endif /* HAVE_GOODIX_ENCLAVE */
   /* The driver polls frames continuously while waiting for a touch, which
    * keeps the core's duty-cycle temperature estimate high even when the user
    * is not swiping. The reference bridge/TOD driver disables this model for
@@ -2268,7 +2319,11 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
   device_class->cancel = dev_cancel;
 
   image_class->img_width = GOODIX55A2_STRIPE_WIDTH;
+#ifdef HAVE_GOODIX_ENCLAVE
+  image_class->img_height = GOODIX55A2_STRIPE_HEIGHT;
+#else
   image_class->img_height = -1;
+#endif /* HAVE_GOODIX_ENCLAVE */
   /* The generic bozorth3 threshold of 40 is too high for the narrow 176x54
    * strips: measured genuine swipes peak at ~27-29 (best of the enrolled
    * samples), while poor/partial swipes score 0-17 and a borderline
