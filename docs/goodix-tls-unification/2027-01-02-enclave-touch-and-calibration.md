@@ -1,0 +1,117 @@
+# Goodix 55a2 Enclave Touch Mode, Audit Fixes, and Calibration Notes (2027-01-02)
+
+Branch: `goodix-tls-unification` (`libfprint`)  
+Hardware: Goodix GF3206/GF3208 (`27c6:55a2`), physical sensor `176×54` (cropped to `168×48` stripe)  
+Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave matcher, `sha256: 1f34be4a7dd3344d73abe7307f535ffd39ef074bbfc13e7d39ae0f7f0f5a6be6`)
+
+---
+
+## 1. Commits Pushed to `origin/goodix-tls-unification`
+
+| Commit | Summary |
+|---|---|
+| `9cde280` | `fix(goodix-enclave)`: CORDIC `atan2` Q12 LUT, blur→Sobel wiring, 8-neighbour NMS, Q8 coord mask (`0xfffffff0u`), 4×4 descriptors, `0x93` TLV stride `+1`, mutual-best + modal-bin recenter + outlier filter + geometric consistency, `submit_swipe()` reading assembled image instead of blank `self->raw` |
+| `8184176` | `fix(goodix55a2)`: restore `GOODIX55A2_CAPTURE_INTERVAL_MS` to `56 ms` |
+| `6e8eb74` | `fix(goodix)`: Windows validation audit fixes (17 files) + switch `HAVE_GOODIX_ENCLAVE` path to `FP_SCAN_TYPE_PRESS` single `168×48` touch mode (`GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.45`) |
+| `2ec2299` | `fix(goodix55a2,fpi-device)`: best-frame touch selection over 3 polls for marginal touches, `16` enroll stages (`GOODIX_ENCLAVE_ENROLL_MAX_FRAMES`), and `g_usb_device_close()` on error in `fpi_device_open_complete()` |
+| *(this commit)* | Persistent calibration cache (`/var/lib/fprint/goodix55a2-calibration.bin`), keep cached baseline when validation deviates during open, and `calibration_baseline_looks_empty()` guard |
+
+*(An older unused copy exists at `/usr/local/lib64/libfprint-2.so.2.0.0`, Jan 1 16:24; `ldconfig` and `fprintd` load `/usr/lib64/libfprint-2.so.2.0.0`.)*
+
+---
+
+## 2. Dual-Boot Windows PSK
+
+- Recovered read-only from the Windows install using `python3-impacket` and saved to `/etc/goodix55a2/psk.hex` (`0600 root:root`).
+- Verified `SAME` against sensor PSK hash via `goodix55a2-psk-tool check --psk-file /etc/goodix55a2/psk.hex`.
+- Do **not** overwrite the sensor PSK — Windows Hello and Linux share it.
+- Observed firmware string quirk: journal logs reported both `GF3208_RTSEC_APP_10062` (10:50:25) and `GF3206_RTSEC_APP_10062` (subsequent opens). Harmless so far; worth checking if firmware version packet occasionally flips a bit/byte.
+
+---
+
+## 3. Why Windows Feels Like Touch Even on a `176×54` Strip
+
+From static RE (`re_wbdi/FINDINGS.md`, `re_engine/REPORT.md`):
+- Physically, `27c6:55a2` is a narrow **`176×54`** strip (`14,784` packed bytes + `4`-byte trailer = `14,788`), not a `108×88` square pad.
+- Windows (`Wbdi.dll` → `GoodixEngineAdapter.dll` → `AdapterEnclave.signed.dll`) hands **one `176×54` frame per capture** to the engine/SGX enclave. The enclave performs content-based stitching/merging (`AlgFormatImage`, `AlgIdentifyFeatureSet`, `AlgMergeFeature`, `"update stitch info"`) across multiple placements/edges.
+- Previously, `goodix55a2.c` used `FP_SCAN_TYPE_SWIPE`, requiring ≥ `12` distinct stripes (`≥ 576` rows) stacked edge-to-edge with a fixed `48`-row step and zero correlation. This caused frequent `verify-swipe-too-short` errors and `y`-stretch mismatches across swipe speeds.
+
+---
+
+## 4. Benchmarks & Live Hardware Results
+
+### 4.1 Final Swipe Debug Run (Before Touch Switch, Threshold `0.40`)
+- Genuine right index `swipe_00` (`168×576`): `sub[3] = 0.4575` → **match**
+- Genuine right index `swipe_01` (`168×1104`): `sub[5] = 0.3890` → no-match
+- Genuine right index `swipe_02` (`168×576`): `sub[1] = 0.5218` → **match**
+- Wrong finger `swipe_03` (`168×1152`): **`0.0000` on all 12 subtemplates** → **no-match**
+- **6 attempts** rejected with `verify-swipe-too-short` (`5–10` stripes, needed `12`).
+
+### 4.2 Offline Single-Frame (`168×48`) Touch Benchmark (Sliced from `swipe_00..03.pgm`)
+- Features/frame: avg `53–60` (min `18–56`).
+- Genuine cross-capture (`R0`/`R2` vs `R1`): max **`0.832`**, `R0` avg best **`0.500`** (`6/12 ≥ 0.45` and `≥ 0.50`).
+- Impostor (`OTHER` vs `R1`, **1,128 pairs**): avg `0.0117`, max **`0.390`**, **`0/1,128 ≥ 0.40`** and **`0/1,128 ≥ 0.45`**.
+- `GOODIX_ENCLAVE_ACCEPT_THRESHOLD` set to **`0.45`**.
+
+### 4.3 Live Touch Test #1 (`12` stages, immediate submit, `threshold 0.45`)
+- **Enroll:** 13 taps in `13.59 s` (median gap `1.11 s`), `51–60` feats/tap, `0` retries, `0` USB errors. Template `7`: `40,445` B, `12` subtemplates, LOO **`11/12 ≥ 0.45`** (`0.462–0.817`).
+- **Verify:**
+  - Genuine: **`6/10`** matched (`0.529, 0.646, 0.622, 0.709, 0.673, 0.641`).
+    - Miss #3 (`32` feats): half-touch (`sat0 = 0.43`, `mean = 83.0`) → `0.000`.
+    - Miss #9 (`31` feats): light press (`mean = 65.3`) → `0.000`.
+    - Miss #4 (`60` feats): `0.198` (un-enrolled placement).
+    - Miss #7 (`60` feats): `0.387` (`6` nonzero subtemplates `0.20–0.39`).
+  - Wrong fingers (`#11`, `#12`): **`0.000` on all 12 subtemplates** (`2/2` rejected).
+
+### 4.4 Live Touch Test #2 (`16` stages + best-frame selection, `threshold 0.45`)
+Best-frame rule (`goodix55a2.c`):
+- Strong frames submit immediately (`nfeats ≥ 48`, `mean ≥ 100`, `sat0 ≤ 20%`).
+- Marginal frames sample up to `3` pressed frames and emit the best (`nfeats × 100 − sat0% × 80 + min(mean, 150) / 2`).
+- On early lift or max frames (`8`), emit best captured frame if `nfeats ≥ 12`; otherwise retry `CENTER_FINGER`.
+
+Results:
+- **Enroll:** 17 taps in `17.04 s` (median gap `0.65 s` — faster per tap than Test #1). Template `7`: `53,533` B, `16` subtemplates. Best-frame resampling triggered once (`feats=42→41`, `score 1934→1999`).
+- **Verify:**
+  - Every tap had **`52–60` features**, `sat0 = 0.05–0.09` (no more light/half-touch failures).
+  - Genuine: **`5/8`** matched (`0.465, 0.626, 0.535, 0.524, 0.451`); misses: `0.266`, `0.387`, `0.263`.
+  - Wrong finger (`#9`): **`0.196` → no-match**.
+
+### 4.5 Combined 51-Frame Touch Benchmark (`touch_dumps` + `touch2_dumps`)
+- All 3 wrong-finger captures vs all 48 genuine frames (**144 pairs**): max **`0.202`**, **`0/144 ≥ 0.30`**, **`0/3` false accepts**.
+
+| Threshold | V1 (10) | V2 (8, incl. `E[16]`) | Impostor pairs (144) | Impostor best (3) |
+|---:|---:|---:|---:|---:|
+| `0.30–0.38` | `7/10` | `7/8` | `0/144` | `0/3` |
+| `0.40–0.45` | `6/10` | `7/8` | `0/144` | `0/3` |
+| `0.50` | `6/10` | `5/8` | `0/144` | `0/3` |
+
+---
+
+## 5. Bugs Fixed After Live Testing
+
+1. **USB handle leak on failed open (`libfprint/fpi-device.c`):**
+   - `fp_device_open()` calls `g_usb_device_open()` before calling the driver's `dev_open()`.
+   - When `dev_open()` failed (e.g., calibration unstable), `fpi_device_open_complete()` returned the error without calling `g_usb_device_close()`. Every subsequent open failed permanently with `Device 27c6:55a2 is already open` until `fprintd` restarted.
+   - Fix (`2ec2299`): close `priv->usb_device` inside `fpi_device_open_complete()` when `error != NULL`.
+2. **Post-capture state warning (`libfprint/fpi-image-device.c`):**
+   - Synchronous matchers can begin deactivating inside `fpi_image_device_minutiae_detected()`. Guarded the trailing `AWAIT_FINGER_OFF` transition with `if (priv->state == FPI_IMAGE_DEVICE_STATE_CAPTURE)` (`6e8eb74`), eliminating `DEACTIVATING -> AWAIT_FINGER_OFF`.
+   - *(Note: one harmless `Deactivating image device while it is not idle` warning still appears on the final enroll stage.)*
+3. **Calibration persistence & finger-on open (`libfprint/drivers/goodix55a2.c`):**
+   - Previously, `calibration_cached` lived only in RAM and was discarded on validation deviation — so resting a finger on the power-button sensor during open caused `goodix55a2` to throw away the good baseline and try to rebuild calibration on top of the finger (failing after 3 attempts with `median deviation 32.6, max 1120.9; limit 24.0`).
+   - Now persists the baseline to **`/var/lib/fprint/goodix55a2-calibration.bin`** (`0600`, writable under `fprintd.service`'s `ProtectSystem=strict` + `StateDirectory=fprint`), validated by magic `GX55A2CL`, version `1`, `176×54` dimensions, OTP `tcode`/`fdt_delta`, and SHA-256.
+   - When a cached baseline exists and validation frames deviate (likely finger on sensor), keeps the cached baseline and completes open immediately so `scan_run_state()` handles the touch.
+   - **Follow-up bug caught live:** the very first uncached open (`11:23:43`) ran while a finger was resting on the sensor and cached the **fingerprint itself** as the baseline (`inner mean=1465.4, std=271.6, min=803`), causing every empty-sensor frame to false-trigger `CAPTURE` → `verify-finger-not-centered` loop.
+   - Clean empty baseline captured (`11:25:28`): `inner mean=2577.3, std=124.3, min=1994` (`GOOD - BAD` median `+1,179` counts; empty idle frames immediately read `mean=0.96–5.20, active=0.000`).
+   - Added `calibration_baseline_looks_empty()` (`mean >= 1900.0 && std <= 210.0`) checked in **both** `calibration_cache_load()` and `calibration_cache_save()`, so a finger-polluted baseline can never be loaded or cached.
+
+---
+
+## 6. Known Open Items / Not Yet Implemented
+
+- **Windows POV (Power-On Verification):** firmware-buffered one-key-boot image (`McuParseTlsPov` / `PovImageCheck` / `ClearPOVImage` in `Wbdi.dll`) used by Windows to authenticate from the initial power-button press without a second tap. Not implemented in Linux yet.
+- **Host-only feature & TLV format:** `GoodixEnclaveFeature` (`orientation` at `+0x08`, not Windows `+0x06`) and template TLV (`0x86` tag, etc.) are incompatible with Windows `AdapterEnclave` templates.
+- **Full `GEA 0x92430` quality parity:** `0xB4770` morph mask, `0x92250` raw score, `0x927C0` variance scaling, and gap attenuation are still open (flat low-contrast guard is in place).
+- **Pre-existing format warning:** `goodix55a2.c:353` (`exchange_consume_reply`) logs `G_GSIZE_FORMAT` with `guint self->rx_buffer->len`.
+- **Previous USB disconnect issue (Jan 1):** stochastic disconnect inside `0x20` (`C_IMG`) even on standalone Python bridge; has not recurred since booting Windows and returning on Jan 2.
+- **Test coverage:** `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.45` is calibrated on one user's `27c6:55a2` captures (51 touch frames, 3 wrong fingers) and still needs broader multi-finger validation.
+- **Cleanup note:** if ever needing to force fresh recalibration, delete `/var/lib/fprint/goodix55a2-calibration.bin`.

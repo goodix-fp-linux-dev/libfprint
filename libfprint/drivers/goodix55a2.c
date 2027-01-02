@@ -31,7 +31,17 @@
 #include "fpi-log.h"
 #include "fp-image-device-private.h"
 
+#include <glib/gstdio.h>
+#include <math.h>
 #include <string.h>
+
+#define GOODIX55A2_CAL_CACHE_PATH "/var/lib/fprint/goodix55a2-calibration.bin"
+#define GOODIX55A2_CAL_CACHE_MAGIC "GX55A2CL"
+#define GOODIX55A2_CAL_CACHE_VERSION 1u
+/* Empty GF3206 baseline measured mean=2577.3 std=124.3; finger-on measured
+ * mean=1465.4 std=271.6. Reject finger-polluted baselines in cache I/O. */
+#define GOODIX55A2_CAL_MIN_EMPTY_MEAN 1900.0
+#define GOODIX55A2_CAL_MAX_EMPTY_STD 210.0
 
 #define GOODIX55A2_MAX_TRANSFER 32768
 #define GOODIX55A2_USB_TIMEOUT 3000
@@ -772,6 +782,175 @@ check_firmware (FpiDeviceGoodix55a2 *self,
 }
 
 static void
+calibration_get_otp (FpiDeviceGoodix55a2 *self,
+                     guint32             *tcode_out,
+                     guint32             *fdt_out)
+{
+  guint32 tcode = 0;
+  guint32 fdt = 0;
+
+  if (self->config)
+    {
+      gint tcode_offset = goodix_tls_config_find_entry (self->config, 4, 0x5c);
+      gint fdt_offset = goodix_tls_config_find_entry (self->config, 2, 0x82);
+
+      if (tcode_offset >= 0 &&
+          (gsize) tcode_offset + 2 <= self->config->len)
+        tcode = FP_READ_UINT16_LE (self->config->data + tcode_offset);
+      if (fdt_offset >= 0 &&
+          (gsize) fdt_offset + 2 <= self->config->len)
+        fdt = self->config->data[fdt_offset + 1];
+    }
+
+  *tcode_out = tcode;
+  *fdt_out = fdt;
+}
+
+static gboolean
+calibration_baseline_looks_empty (const guint16 *baseline,
+                                  gdouble       *mean_out,
+                                  gdouble       *std_out)
+{
+  gdouble sum = 0.0;
+  gdouble sum_sq = 0.0;
+  guint count = 0;
+  gdouble mean;
+  gdouble var;
+  gdouble stddev;
+
+  for (guint y = GOODIX55A2_STRIPE_CROP_Y;
+       y + GOODIX55A2_STRIPE_CROP_Y < GOODIX55A2_IMAGE_HEIGHT; y++)
+    {
+      for (guint x = GOODIX55A2_STRIPE_CROP_X;
+           x + GOODIX55A2_STRIPE_CROP_X < GOODIX55A2_IMAGE_WIDTH; x++)
+        {
+          gdouble v = (gdouble) baseline[y * GOODIX55A2_IMAGE_WIDTH + x];
+          sum += v;
+          sum_sq += v * v;
+          count++;
+        }
+    }
+
+  mean = count ? sum / count : 0.0;
+  var = count ? (sum_sq / count) - (mean * mean) : 0.0;
+  stddev = var > 0.0 ? sqrt (var) : 0.0;
+  if (mean_out)
+    *mean_out = mean;
+  if (std_out)
+    *std_out = stddev;
+  return mean >= GOODIX55A2_CAL_MIN_EMPTY_MEAN &&
+         stddev <= GOODIX55A2_CAL_MAX_EMPTY_STD;
+}
+
+static gboolean
+calibration_cache_load (FpiDeviceGoodix55a2 *self)
+{
+  const gsize hdr_len = 8 + 5 * 4;
+  const gsize data_len = GOODIX55A2_IMAGE_PIXELS * sizeof (*self->baseline);
+  const gsize hash_len = 32;
+  const gsize expected_len = hdr_len + data_len + hash_len;
+  g_autofree gchar *buf = NULL;
+  g_autoptr(GChecksum) ck = NULL;
+  guint8 digest[32];
+  gsize digest_len = sizeof (digest);
+  gsize len = 0;
+  guint32 tcode = 0, fdt = 0;
+
+  if (!g_file_get_contents (GOODIX55A2_CAL_CACHE_PATH, &buf, &len, NULL))
+    return FALSE;
+  if (len != expected_len)
+    return FALSE;
+  if (memcmp (buf, GOODIX55A2_CAL_CACHE_MAGIC, 8) != 0)
+    return FALSE;
+
+  const guint8 *p = (const guint8 *) buf;
+  calibration_get_otp (self, &tcode, &fdt);
+  if (FP_READ_UINT32_LE (p + 8)  != GOODIX55A2_CAL_CACHE_VERSION ||
+      FP_READ_UINT32_LE (p + 12) != GOODIX55A2_IMAGE_WIDTH ||
+      FP_READ_UINT32_LE (p + 16) != GOODIX55A2_IMAGE_HEIGHT ||
+      FP_READ_UINT32_LE (p + 20) != tcode ||
+      FP_READ_UINT32_LE (p + 24) != fdt)
+    return FALSE;
+
+  ck = g_checksum_new (G_CHECKSUM_SHA256);
+  g_checksum_update (ck, p, hdr_len + data_len);
+  g_checksum_get_digest (ck, digest, &digest_len);
+  if (digest_len != hash_len ||
+      memcmp (digest, p + hdr_len + data_len, hash_len) != 0)
+    return FALSE;
+
+  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+    {
+      self->baseline[i] = FP_READ_UINT16_LE (p + hdr_len + i * 2);
+      self->kr_q13[i] = GOODIX55A2_Q13_ONE;
+    }
+
+  {
+    gdouble mean = 0.0, stddev = 0.0;
+    if (!calibration_baseline_looks_empty (self->baseline, &mean, &stddev))
+      {
+        fp_warn ("GF3206 ignoring cached calibration with finger-like stats "
+                 "(mean=%.1f std=%.1f)", mean, stddev);
+        return FALSE;
+      }
+  }
+
+  fp_dbg ("GF3206 loaded cached calibration from %s (tcode=0x%x fdt=0x%x)",
+          GOODIX55A2_CAL_CACHE_PATH, tcode, fdt);
+  return TRUE;
+}
+
+static void
+calibration_cache_save (FpiDeviceGoodix55a2 *self)
+{
+  const gsize hdr_len = 8 + 5 * 4;
+  const gsize data_len = GOODIX55A2_IMAGE_PIXELS * sizeof (*self->baseline);
+  const gsize hash_len = 32;
+  const gsize total_len = hdr_len + data_len + hash_len;
+  g_autofree guint8 *buf = g_malloc (total_len);
+  g_autoptr(GChecksum) ck = NULL;
+  g_autoptr(GError) save_error = NULL;
+  gsize digest_len = hash_len;
+  guint32 tcode = 0, fdt = 0;
+
+  {
+    gdouble mean = 0.0, stddev = 0.0;
+    if (!calibration_baseline_looks_empty (self->baseline, &mean, &stddev))
+      {
+        fp_warn ("GF3206 not caching baseline with finger-like stats "
+                 "(mean=%.1f std=%.1f)", mean, stddev);
+        return;
+      }
+  }
+
+  calibration_get_otp (self, &tcode, &fdt);
+  memcpy (buf, GOODIX55A2_CAL_CACHE_MAGIC, 8);
+  FP_WRITE_UINT32_LE (buf + 8,  GOODIX55A2_CAL_CACHE_VERSION);
+  FP_WRITE_UINT32_LE (buf + 12, GOODIX55A2_IMAGE_WIDTH);
+  FP_WRITE_UINT32_LE (buf + 16, GOODIX55A2_IMAGE_HEIGHT);
+  FP_WRITE_UINT32_LE (buf + 20, tcode);
+  FP_WRITE_UINT32_LE (buf + 24, fdt);
+  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+    FP_WRITE_UINT16_LE (buf + hdr_len + i * 2, self->baseline[i]);
+
+  ck = g_checksum_new (G_CHECKSUM_SHA256);
+  g_checksum_update (ck, buf, hdr_len + data_len);
+  g_checksum_get_digest (ck, buf + hdr_len + data_len, &digest_len);
+
+  if (!g_file_set_contents (GOODIX55A2_CAL_CACHE_PATH,
+                            (const gchar *) buf, total_len, &save_error))
+    {
+      fp_dbg ("GF3206 could not save calibration cache %s: %s",
+              GOODIX55A2_CAL_CACHE_PATH,
+              save_error ? save_error->message : "unknown");
+      return;
+    }
+  g_chmod (GOODIX55A2_CAL_CACHE_PATH, 0600);
+  fp_dbg ("GF3206 saved calibration cache to %s (tcode=0x%x fdt=0x%x)",
+          GOODIX55A2_CAL_CACHE_PATH, tcode, fdt);
+}
+
+static void
 open_run_state (FpiSsm *ssm,
                 FpDevice *device)
 {
@@ -1075,6 +1254,12 @@ open_run_state (FpiSsm *ssm,
     case OPEN_FDT_CHECK:
       if (!check_command_replies (self, 0x36, 2, NULL, NULL, &error))
         goto failure;
+      if (!self->calibration_cached && calibration_cache_load (self))
+        {
+          self->calibration_cached = TRUE;
+          self->calibration_target = GOODIX55A2_CALIBRATION_VALIDATE_FRAMES;
+          self->calibration_index = 0;
+        }
       fpi_ssm_next_state (ssm);
       break;
 
@@ -1104,22 +1289,21 @@ open_run_state (FpiSsm *ssm,
                 &error))
             {
               fp_dbg ("GF3206 cached calibration validated");
-              self->calibration_valid = TRUE;
-              g_clear_pointer (&self->calibration_frames, g_free);
-              fpi_ssm_mark_completed (ssm);
-              break;
             }
-
-          fp_dbg ("GF3206 cached calibration rejected; rebuilding");
-          g_clear_error (&error);
-          self->calibration_cached = FALSE;
-          self->calibration_index = 0;
-          self->calibration_target = GOODIX55A2_CALIBRATION_FRAMES;
-          self->calibration_attempts = 0;
-          self->calibration_frames = g_renew (
-            guint16, self->calibration_frames,
-            GOODIX55A2_CALIBRATION_FRAMES * GOODIX55A2_IMAGE_PIXELS);
-          jump_to_capture_at_rate (ssm, OPEN_CALIBRATION_CAPTURE);
+          else
+            {
+              /* Do not discard a valid empty-sensor baseline just because a
+               * finger is resting on the sensor (e.g. power-button press)
+               * during open. Keep the cached baseline and let scan_run_state
+               * process the touch immediately. */
+              fp_dbg ("GF3206 calibration validation deviated (%s); keeping "
+                      "cached baseline (finger may be on sensor)",
+                      error ? error->message : "unknown");
+              g_clear_error (&error);
+            }
+          self->calibration_valid = TRUE;
+          g_clear_pointer (&self->calibration_frames, g_free);
+          fpi_ssm_mark_completed (ssm);
           break;
         }
 
@@ -1156,6 +1340,7 @@ open_run_state (FpiSsm *ssm,
         self->kr_q13[i] = GOODIX55A2_Q13_ONE;
       self->calibration_cached = TRUE;
       self->calibration_valid = TRUE;
+      calibration_cache_save (self);
       g_clear_pointer (&self->calibration_frames, g_free);
       fpi_ssm_mark_completed (ssm);
       break;
