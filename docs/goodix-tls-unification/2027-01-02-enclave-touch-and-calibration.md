@@ -15,7 +15,8 @@ Installed build at time of writing: `/usr/lib64/libfprint-2.so.2.0.0` (enclave m
 | `6e8eb74` | `fix(goodix)`: Windows validation audit fixes (17 files) + switch `HAVE_GOODIX_ENCLAVE` path to `FP_SCAN_TYPE_PRESS` single `168×48` touch mode (`GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.45`) |
 | `2ec2299` | `fix(goodix55a2,fpi-device)`: best-frame touch selection over 3 polls for marginal touches, `16` enroll stages (`GOODIX_ENCLAVE_ENROLL_MAX_FRAMES`), and `g_usb_device_close()` on error in `fpi_device_open_complete()` |
 | `0a129d8` | Persistent calibration cache (`/var/lib/fprint/goodix55a2-calibration.bin`), keep cached baseline when validation deviates during open, and `calibration_baseline_looks_empty()` guard |
-| *(this commit)* | `fix(goodix-enclave)`: signed 2D rigid-vector consistency (`θ` and `θ+π`) + `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.25` |
+| `317fa83` | `fix(goodix-enclave)`: signed 2D rigid-vector consistency (`θ` and `θ+π`) + `GOODIX_ENCLAVE_ACCEPT_THRESHOLD = 0.25` |
+| *(this commit)* | `fix(goodix-enclave)`: increase `GOODIX_ENCLAVE_MAX_FEATURES` `60 → 96` and pair cap `32 → 48` (keeping `NMS=6`, `threshold=0.25`) |
 
 *(An older unused copy exists at `/usr/local/lib64/libfprint-2.so.2.0.0`, Jan 1 16:24; `ldconfig` and `fprintd` load `/usr/lib64/libfprint-2.so.2.0.0`.)*
 
@@ -138,3 +139,28 @@ Replaced scalar distance consistency (`fabs(da - db) <= tol`) in `score_subtempl
 1. **Heavy-press distortion:** inspect `rigid_dumps/touch_01.pgm` (`dev 1150.4`) and `touch_03.pgm` (`dev 927.5`) — test whether skin squash shifts keypoints or flattens contrast, and whether a slightly wider `tol` (e.g. `4.5–5.0 px`) or `1-way 1-to-1` pairing recovers `#2`/`#4` without raising impostor max.
 2. **Broader enrollment coverage:** `20–24` subtemplates or merging high-confidence verified presses into the gallery (adaptive enrollment, like Windows Hello).
 3. **1 silent retry on first `no-match`** while the finger remains pressed.
+
+---
+
+## 8. `MAX_FEATURES = 96, pair cap = 48` Upgrade (`NMS = 6`, `threshold = 0.25`)
+
+Raising `GOODIX_ENCLAVE_MAX_FEATURES` from `60` to `96` and the mutual-best pair cap from `32` to `48` stops the top-60 cutoff from dropping ridge peaks under shifted/heavy presses.
+
+### Offline Stress Test
+- **`MAX=96, NMS=6, CAP=48`** (shipped):
+  - **Genuine (`31` live touches):** **`24/31`** (`V1 7/10`, `V2 7/8`, `V3 5/6`, `V4 5/7`) — up from `20/31` (`6/10, 7/8, 4/6, 3/7`).
+  - **`6,510` wrong-finger pairs:** **`0/6,510 ≥ 0.25`** (live wrong fingers **`0.000`**, `allI(868)` max **`0.178`**).
+  - **`1,400` random noise pairs:** **`0/1,400` nonzero, max `0.0000`**.
+  - *(Note: `pretouch_dumps/touch_03.pgm`, which scored `0.000` at 60 features, matched right index `swipe_01` at **`0.792`** with 96 features.)*
+  - *(Rejected `NMS=5` because 4 real wrong-finger pairs landed at `0.251–0.259`; rejected `NMS=4` due to `adIMP = 0.622`.)*
+
+### Live Verification (`f96-debug.log`, fresh 16-stage enroll, `sha256: 41a6e00b…`)
+- **Enroll:** 17 taps in `15.6 s`, `52–82` features/tap, `0` retries, `0` USB/calibration errors.
+- **Normal presses (#1, #2, #3; #2/#3 pre-resting):** **`3/3` matched** (`0.692`, `0.788`, `0.456`).
+- **Angled presses (#4, #5, #6):** **`1/3` matched** (`#5 = 0.382`; extreme angle/edge tilts `#4 = 0.000`, `#6 = 0.000` with `sat0=25%`).
+- **Wrong fingers (#7, #8):** **`2/2` rejected — `0.000` across all `32` subtemplate comparisons**.
+
+### Cross-Device Reuse Notes
+- **`goodix-enclave` (`libfprint/drivers/goodix-enclave/`):** completely hardware-agnostic (takes any 12-bit/widened grayscale `(width, height)` frame). Currently wired only to `goodix55a2` via `-Dgoodix55a2-matcher=enclave`, and `HAVE_GOODIX_ENCLAVE` is global in `fpi-print.c` / `fpi-image-device.c` — so other Goodix TLS drivers (`goodix55x4`, `goodix511`, `goodix5125`, `goodix53x5`, `goodix53xd`, `goodix5503`, `goodix581a`, `goodix5e0a`, `goodix5f10`, `goodix533c`, `gxfp5130`) can opt in via a per-driver meson option or algorithm selection without rewriting the matcher.
+- **`fpi_device_open_complete()` USB-close fix (`2ec2299`):** applies automatically to **all** USB drivers in `libfprint`.
+- **Calibration cache (`0a129d8`):** pattern is reusable; current path/magic/empty-sensor thresholds (`mean >= 1900, std <= 210`) are GF3206/`55a2`-specific and should be parameterized per sensor profile if lifted into `goodix-tls-image`.

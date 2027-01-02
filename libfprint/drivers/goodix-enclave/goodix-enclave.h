@@ -40,14 +40,14 @@ typedef struct {
 
 typedef struct _GoodixEnclaveTemplate GoodixEnclaveTemplate; /* opaque */
 
-#define GOODIX_ENCLAVE_MAX_FEATURES 60u
+#define GOODIX_ENCLAVE_MAX_FEATURES 96u
 #define GOODIX_ENCLAVE_ENROLL_MIN_FRAMES 12u
 #define GOODIX_ENCLAVE_ENROLL_MAX_FRAMES 16u
-/* Accept threshold (0..1 scale), calibrated with signed 2D rigid-vector
- * consistency on 27c6:55a2 168x48 touch frames: 17/23 genuine (V1 6/10, V2 7/8,
- * V3 4/5; 17/21 = 81% on non-partial presses); 2968 wrong-finger pairs max
- * 0.2024 (nonzero 3/2968, 0/2968 >= 0.25); 1400 noise pairs max 0.0000.
- * Still UNVALIDATED against a multi-finger hardware corpus. */
+/* Accept threshold (0..1 scale), calibrated with MAX_FEATURES=96, NMS=6,
+ * pair cap=48 and signed 2D rigid-vector consistency on 27c6:55a2 168x48
+ * touch frames: 24/31 genuine (7/10, 7/8, 5/6, 5/7); 6510 wrong-finger pairs
+ * 0/6510 >= 0.25 (all live wrong fingers 0.000, allI max 0.178 vs E1/E2);
+ * 1400 noise pairs max 0.0000. Still UNVALIDATED on multi-finger corpus. */
 #define GOODIX_ENCLAVE_ACCEPT_THRESHOLD 0.25
 
 /* Separable 1D blur, horizontal then vertical, uint16 fixed point.

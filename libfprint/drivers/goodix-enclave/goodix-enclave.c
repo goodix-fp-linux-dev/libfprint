@@ -744,15 +744,15 @@ score_subtemplate (const GoodixEnclaveFeature *a, guint na,
   if (n_pairs < 4)
     return 0.0;
 
-  /* Sort strongest descriptors first; FUN_18002fd30 works on up to 32 pairs. */
+  /* Sort strongest descriptors first; evaluate up to 48 mutual-best pairs. */
   qsort (pairs, n_pairs, sizeof (MatchPair), cmp_pair_desc_qsort);
-  if (n_pairs > 32)
-    n_pairs = 32;
+  if (n_pairs > 48)
+    n_pairs = 48;
 
   /* 2. Orientation residual recentering (FUN_18002ea60, half_pi_mode=TRUE)
    *    + outlier filter (FUN_18002fd30). */
-  gint16 residuals[32];
-  gint keep[32];
+  gint16 residuals[48];
+  gint keep[48];
   for (guint k = 0; k < n_pairs; k++) {
     gint32 oa = (gint16)a[pairs[k].ia].orientation;
     gint32 ob = (gint16)b[pairs[k].ib].orientation;
@@ -762,7 +762,7 @@ score_subtemplate (const GoodixEnclaveFeature *a, guint na,
   enclave_filter_correspondences (residuals, keep, n_pairs, 0x200, 0x3044);
 
   /* Require tight residual coherence around modal rotation. */
-  MatchPair ori_pairs[32];
+  MatchPair ori_pairs[48];
   guint n_ori = 0;
   gdouble dtheta_sum = 0.0;
   for (guint k = 0; k < n_pairs; k++) {
@@ -797,9 +797,9 @@ score_subtemplate (const GoodixEnclaveFeature *a, guint na,
                   (G_PI / (gdouble)ENCLAVE_PI_Q12);
 
   /* 3. Signed 2D rigid vector consistency (pi-ambiguous: theta and theta+pi).
-   * Much stronger impostor rejection than scalar distance alone: across 1,884
-   * real impostor pairs, max score drops from 0.450 to 0.259 (live wrong
-   * fingers: 0.000) while boosting genuine recall. */
+   * Much stronger impostor rejection than scalar distance alone: with
+   * MAX_FEATURES=96, NMS=6, pair cap=48, 0/6510 wrong-finger pairs reach 0.25
+   * (live wrong fingers: 0.000) and 0/1400 noise pairs are nonzero. */
   guint best_inliers = 0;
   gdouble best_mean_sim = 0.0;
 
