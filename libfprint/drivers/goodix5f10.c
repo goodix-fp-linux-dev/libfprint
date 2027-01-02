@@ -33,6 +33,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX5F10_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX5F10_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -1351,6 +1354,25 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
       {
         FpImage *img = process_frame (self);
         fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+#ifdef GOODIX5F10_USE_TOUCH
+        {
+          g_autoptr(GError) touch_err = NULL;
+          guint nfeats = 0;
+
+          if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5F10,
+                                             img->data, &nfeats, &touch_err))
+            {
+              fp_dbg ("5f10 goodix-touch retry (feats=%u%s%s)",
+                      nfeats, touch_err ? ": " : "",
+                      touch_err ? touch_err->message : "");
+              g_object_unref (img);
+              fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                           FP_DEVICE_RETRY_CENTER_FINGER);
+              fpi_ssm_mark_completed (ssm);
+              break;
+            }
+        }
+#endif /* GOODIX5F10_USE_TOUCH */
         fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
         fpi_ssm_mark_completed (ssm);
       }
@@ -1457,13 +1479,19 @@ fpi_device_goodix5f10_class_init (FpiDeviceGoodix5f10Class *klass)
   device_class->full_name = "Goodix 27c6:5f10 (GF3206)";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef GOODIX5F10_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_5F10.enroll_max_frames;
+#else
   device_class->nr_enroll_stages = 20;
+#endif /* GOODIX5F10_USE_TOUCH */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = 24;
-#ifdef HAVE_SIGFM
+#ifdef GOODIX5F10_USE_TOUCH
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#endif /* GOODIX5F10_USE_TOUCH / HAVE_SIGFM */
   image_class->img_width = GOODIX5F10_WIDTH;
   image_class->img_height = GOODIX5F10_HEIGHT;
 

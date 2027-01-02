@@ -30,6 +30,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX511_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX511_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -1317,6 +1320,25 @@ goodix511_deliver_burst_frame (FpiDeviceGoodix511 *self, FpiSsm *ssm)
       return FALSE;
     }
   fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+#ifdef GOODIX511_USE_TOUCH
+  {
+    g_autoptr(GError) touch_err = NULL;
+    guint nfeats = 0;
+
+    if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_511,
+                                       img->data, &nfeats, &touch_err))
+      {
+        fp_dbg ("511 goodix-touch retry (feats=%u%s%s)",
+                nfeats, touch_err ? ": " : "",
+                touch_err ? touch_err->message : "");
+        g_object_unref (img);
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
+        fpi_ssm_mark_completed (ssm);
+        return FALSE;
+      }
+  }
+#endif /* GOODIX511_USE_TOUCH */
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
   fpi_ssm_mark_completed (ssm);
   return FALSE;
@@ -1444,6 +1466,25 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
         {
           FpImage *img = process_frame (self);
           fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), FALSE);
+#ifdef GOODIX511_USE_TOUCH
+          {
+            g_autoptr(GError) touch_err = NULL;
+            guint nfeats = 0;
+
+            if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_511,
+                                               img->data, &nfeats, &touch_err))
+              {
+                fp_dbg ("511 goodix-touch retry (feats=%u%s%s)",
+                        nfeats, touch_err ? ": " : "",
+                        touch_err ? touch_err->message : "");
+                g_object_unref (img);
+                fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                             FP_DEVICE_RETRY_CENTER_FINGER);
+                fpi_ssm_mark_completed (ssm);
+                break;
+              }
+          }
+#endif /* GOODIX511_USE_TOUCH */
           fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
           fpi_ssm_mark_completed (ssm);
         }
@@ -1563,13 +1604,19 @@ fpi_device_goodix511_class_init (FpiDeviceGoodix511Class *klass)
   device_class->full_name = "Goodix 27c6:5110 / 27c6:5117";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef GOODIX511_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_511.enroll_max_frames;
+#else
   device_class->nr_enroll_stages = 20;
+#endif /* GOODIX511_USE_TOUCH */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = 24;
-#ifdef HAVE_SIGFM
+#ifdef GOODIX511_USE_TOUCH
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#endif /* GOODIX511_USE_TOUCH / HAVE_SIGFM */
   image_class->img_width = GOODIX511_WIDTH;
   image_class->img_height = GOODIX511_HEIGHT;
 

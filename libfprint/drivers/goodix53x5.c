@@ -25,6 +25,9 @@
 
 #include "goodix53x5.h"
 #include "goodix53x5_proto.h"
+#ifdef GOODIX53X5_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX53X5_USE_TOUCH */
 
 #include "drivers_api.h"
 
@@ -1548,6 +1551,28 @@ capture_ssm_state (FpiSsm   *ssm,
         FpImage *img = fp_image_new (GOODIX53X5_SENSOR_WIDTH, GOODIX53X5_SENSOR_HEIGHT);
         for (guint i = 0; i < GOODIX53X5_SENSOR_PIXELS; i++)
           img->data[i] = (guint8) (pixels[i] >> 4);  /* 12→8 bit */
+#ifdef GOODIX53X5_USE_TOUCH
+        {
+          g_autoptr(GError) touch_err = NULL;
+          guint nfeats = 0;
+          gboolean ok = goodix_touch_attach_probe_u16 (img,
+                                                       &GOODIX_TOUCH_PROFILE_53X5,
+                                                       pixels, &nfeats, &touch_err);
+          g_free (pixels);
+          if (!ok)
+            {
+              fp_dbg ("53x5 goodix-touch retry (feats=%u%s%s)",
+                      nfeats, touch_err ? ": " : "",
+                      touch_err ? touch_err->message : "");
+              g_object_unref (img);
+              fpi_image_device_retry_scan (idev, FP_DEVICE_RETRY_CENTER_FINGER);
+              fpi_ssm_next_state (ssm);
+              break;
+            }
+          fpi_image_device_image_captured (idev, img);
+          fpi_ssm_next_state (ssm);
+        }
+#else
         g_free (pixels);
 
         /* Upscale: the raw 108×88 sensor gives MINDTCT too few minutiae
@@ -1559,6 +1584,7 @@ capture_ssm_state (FpiSsm   *ssm,
 
         fpi_image_device_image_captured (idev, scaled);
         fpi_ssm_next_state (ssm);
+#endif /* GOODIX53X5_USE_TOUCH */
       }
       break;
 
@@ -1811,8 +1837,15 @@ fpi_device_goodix53x5_class_init (FpiDeviceGoodix53x5Class *klass)
   dev_class->id_table  = id_table;
   dev_class->scan_type = FP_SCAN_TYPE_PRESS;
 
+#ifdef GOODIX53X5_USE_TOUCH
+  dev_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_53X5.enroll_max_frames;
+  img_class->img_width  = GOODIX53X5_SENSOR_WIDTH;
+  img_class->img_height = GOODIX53X5_SENSOR_HEIGHT;
+  img_class->algorithm  = FPI_PRINT_GOODIX_TOUCH;
+#else
   img_class->img_width  = GOODIX53X5_SENSOR_WIDTH  * GOODIX53X5_ENLARGE_FACTOR;
   img_class->img_height = GOODIX53X5_SENSOR_HEIGHT * GOODIX53X5_ENLARGE_FACTOR;
+#endif /* GOODIX53X5_USE_TOUCH */
 
   img_class->bz3_threshold = 24;
 

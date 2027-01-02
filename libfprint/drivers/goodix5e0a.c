@@ -35,6 +35,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX5E0A_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX5E0A_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -1398,6 +1401,34 @@ deliver_frame (FpiDeviceGoodix5e0a *self, FpiSsm *ssm)
         }
     }
 
+#ifdef GOODIX5E0A_USE_TOUCH
+  {
+    g_autoptr(GError) touch_err = NULL;
+    guint nfeats = 0;
+    gboolean ok;
+
+    if (img->width == GOODIX5E0A_WIDTH && img->height == GOODIX5E0A_HEIGHT)
+      ok = goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5E0A,
+                                         img->data, &nfeats, &touch_err);
+    else if (img->width == GOODIX5E0A_WIDTH * 2 && img->height == GOODIX5E0A_HEIGHT * 2)
+      ok = goodix_touch_attach_probe_u8_half (img, &GOODIX_TOUCH_PROFILE_5E0A,
+                                              img->data, &nfeats, &touch_err);
+    else
+      ok = FALSE;
+
+    if (!ok)
+      {
+        fp_dbg ("5e0a goodix-touch retry (feats=%u%s%s)",
+                nfeats, touch_err ? ": " : "",
+                touch_err ? touch_err->message : "");
+        g_object_unref (img);
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (dev),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
+        fpi_ssm_jump_to_state (ssm, SCAN_GET_IMAGE);
+        return;
+      }
+  }
+#endif /* GOODIX5E0A_USE_TOUCH */
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (dev), img);
   /* Burst done: arm the finger-release wait (FDT_UP). */
   self->scan_ssm = NULL;
@@ -1649,14 +1680,20 @@ fpi_device_goodix5e0a_class_init (FpiDeviceGoodix5e0aClass *klass)
   device_class->full_name = "Goodix 27c6:5e0a";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef GOODIX5E0A_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_5E0A.enroll_max_frames;
+#else
   device_class->nr_enroll_stages = 5;
+#endif /* GOODIX5E0A_USE_TOUCH */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
   device_class->temp_hot_seconds = -1; /* Disable thermal watchdog */
 
   image_class->bz3_threshold = 14;
-#ifdef HAVE_SIGFM
+#ifdef GOODIX5E0A_USE_TOUCH
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#endif /* GOODIX5E0A_USE_TOUCH / HAVE_SIGFM */
   image_class->img_width = GOODIX5E0A_SCALED_WIDTH;
   image_class->img_height = GOODIX5E0A_SCALED_HEIGHT;
 

@@ -228,6 +228,36 @@ if 'goodix55x4' in drivers and get_option('goodix55x4-matcher') == 'touch'
     libfprint_conf.set10('GOODIX55X4_USE_TOUCH', true)
 endif
 
+# Unified goodix-touch opt-in list for the remaining Goodix TLS drivers
+# (e.g. -Dgoodix-touch-drivers=goodix5f10,goodix511,goodix581a or =all).
+_gt_drivers = get_option('goodix-touch-drivers')
+_gt_map = {
+    'goodix55a2': 'GOODIX55A2_USE_TOUCH',
+    'goodix55x4': 'GOODIX55X4_USE_TOUCH',
+    'goodix5f10': 'GOODIX5F10_USE_TOUCH',
+    'goodix511':  'GOODIX511_USE_TOUCH',
+    'goodix5125': 'GOODIX5125_USE_TOUCH',
+    'goodix581a': 'GOODIX581A_USE_TOUCH',
+    'goodix5503': 'GOODIX5503_USE_TOUCH',
+    'goodix53xd': 'GOODIX53XD_USE_TOUCH',
+    'goodix5e0a': 'GOODIX5E0A_USE_TOUCH',
+    'goodix53x5': 'GOODIX53X5_USE_TOUCH',
+    'gxfp5130':   'GXFP5130_USE_TOUCH',
+}
+_gt_all = 'all' in _gt_drivers
+foreach _gdrv, _gdef : _gt_map
+    if _gdrv in drivers and (_gt_all or _gdrv in _gt_drivers)
+        if _gdrv == 'goodix55a2' and get_option('goodix55a2-matcher') != 'nbis'
+            continue
+        endif
+        if _gdrv == 'goodix55x4' and get_option('goodix55x4-matcher') != 'nbis'
+            continue
+        endif
+        libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+        libfprint_conf.set10(_gdef, true)
+    endif
+endforeach
+
 
 if drivers.length() == 0 or drivers[0] == ''
     error('Cannot build libfprint without drivers, please specify a valid value for the drivers option')

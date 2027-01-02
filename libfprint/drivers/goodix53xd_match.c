@@ -169,6 +169,7 @@ void goodix53xd_enhance_frame(const Goodix53xdPix* frame, const float* fpn,
 // each clear the threshold keeps genuine matches (which score highly
 // consistently) intact while making a single spurious high score
 // insufficient.
+#ifdef HAVE_SIGFM
 int goodix53xd_match_template(SigfmImgInfo* probe,
                               const guint8* const* samples, guint n_samples)
 {
@@ -231,6 +232,7 @@ int goodix53xd_match_raw_best_single(const Goodix53xdPix* probe,
     sigfm_free_info(info);
     return best;
 }
+#endif /* HAVE_SIGFM */
 
 void goodix53xd_mean_frame(const Goodix53xdPix* const* frames, guint n_frames,
                            float* mean)

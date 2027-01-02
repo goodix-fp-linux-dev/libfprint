@@ -34,6 +34,9 @@
 #include "drivers_api.h"
 #include "gxfp5130-profile.h"
 #include "goodix-tls-session.h"
+#ifdef GXFP5130_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GXFP5130_USE_TOUCH */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -99,6 +102,24 @@ emit_image (FpiDeviceGxfp5130 *self, Gxfp5130DecodedImage *img)
   fp_img = fp_image_new (img->cols, img->rows);
   for (gsize i = 0; i < (gsize) img->rows * img->cols; i++)
     fp_img->data[i] = (guint8) ((img->pixels[i] * 255u) / 4095u);
+#ifdef GXFP5130_USE_TOUCH
+  {
+    g_autoptr(GError) touch_err = NULL;
+    guint nfeats = 0;
+
+    if (!goodix_touch_attach_probe_u16 (fp_img, &GOODIX_TOUCH_PROFILE_GXFP5130,
+                                        img->pixels, &nfeats, &touch_err))
+      {
+        fp_dbg ("gxfp5130 goodix-touch retry (feats=%u%s%s)",
+                nfeats, touch_err ? ": " : "",
+                touch_err ? touch_err->message : "");
+        g_object_unref (fp_img);
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
+        return;
+      }
+  }
+#endif /* GXFP5130_USE_TOUCH */
   fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), fp_img);
 }
 
@@ -326,10 +347,15 @@ fpi_device_gxfp5130_class_init (FpiDeviceGxfp5130Class *klass)
   dev_class->type = FP_DEVICE_TYPE_UDEV;
   dev_class->id_table = driver_ids;
   dev_class->scan_type = FP_SCAN_TYPE_PRESS;
+#ifdef GXFP5130_USE_TOUCH
+  dev_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_GXFP5130.enroll_max_frames;
+  img_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#else
   dev_class->nr_enroll_stages = GXFP5130_ENROLL_SAMPLES;
 #ifdef HAVE_SIGFM
   img_class->algorithm = FPI_PRINT_SIGFM;
 #endif
+#endif /* GXFP5130_USE_TOUCH */
   img_class->img_width = GXFP5130_WIDTH;
   img_class->img_height = GXFP5130_HEIGHT;
   img_class->img_open = gxfp5130_img_open;

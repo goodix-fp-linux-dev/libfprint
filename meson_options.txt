@@ -46,6 +46,11 @@ option('goodix55x4-matcher',
        type: 'string',
        value: 'nbis')
 
+option('goodix-touch-drivers',
+       description: 'Goodix TLS drivers opting into the unified goodix-touch matcher (comma-separated, or "all")',
+       type: 'array',
+       value: [])
+
 option('goodix5125-matcher',
        description: 'Matcher for goodix5125 when SIGFM is disabled: "chicago" (shared ChicagoHS matcher, UNVALIDATED) or "nbis" (default)',
        type: 'string',

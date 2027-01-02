@@ -49,6 +49,9 @@
 #ifdef HAVE_GOODIX_CHICAGO
 #include "goodix-chicago/goodix-chicago.h"
 #endif /* HAVE_GOODIX_CHICAGO */
+#ifdef GOODIX5125_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX5125_USE_TOUCH */
 
 #include <string.h>
 
@@ -1140,7 +1143,22 @@ process_frame (FpiDeviceGoodix5125 *self)
   goodix_tls_image_normalize_u16 (self->last_frame, GOODIX5125_WIDTH,
                                   GOODIX5125_HEIGHT, 0, img->data);
   img->flags |= FPI_IMAGE_COLORS_INVERTED;
-#ifdef HAVE_GOODIX_CHICAGO
+#ifdef GOODIX5125_USE_TOUCH
+  {
+    g_autoptr(GError) touch_err = NULL;
+    guint nfeats = 0;
+
+    if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5125,
+                                       img->data, &nfeats, &touch_err))
+      {
+        fp_dbg ("5125 goodix-touch retry (feats=%u%s%s)",
+                nfeats, touch_err ? ": " : "",
+                touch_err ? touch_err->message : "");
+        g_object_unref (img);
+        return NULL;
+      }
+  }
+#elif defined(HAVE_GOODIX_CHICAGO)
   {
     GError *error = NULL;
     if (!chicago_extract_probe (self, img, &error))
@@ -1287,19 +1305,23 @@ fpi_device_goodix5125_class_init (FpiDeviceGoodix5125Class *klass)
   device_class->full_name = "Goodix 27c6:5125";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
-#ifdef HAVE_GOODIX_CHICAGO
+#ifdef GOODIX5125_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_5125.enroll_max_frames;
+#elif defined(HAVE_GOODIX_CHICAGO)
   device_class->nr_enroll_stages = GOODIX5125_ENROLL_STAGES_CHICAGO;
 #else
   device_class->nr_enroll_stages = GOODIX5125_ENROLL_STAGES;
-#endif /* HAVE_GOODIX_CHICAGO */
+#endif /* GOODIX5125_USE_TOUCH / HAVE_GOODIX_CHICAGO */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = 24;
-#ifdef HAVE_SIGFM
+#ifdef GOODIX5125_USE_TOUCH
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
 #elif defined(HAVE_GOODIX_CHICAGO)
   image_class->algorithm = FPI_PRINT_CHICAGO;
-#endif /* HAVE_GOODIX_CHICAGO */
+#endif /* GOODIX5125_USE_TOUCH / HAVE_GOODIX_CHICAGO */
   image_class->img_width = GOODIX5125_WIDTH;
   image_class->img_height = GOODIX5125_HEIGHT;
 

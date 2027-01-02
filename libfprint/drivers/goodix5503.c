@@ -38,6 +38,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX5503_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX5503_USE_TOUCH */
 
 #include "fpi-byte-utils.h"
 #include "fpi-device.h"
@@ -1210,6 +1213,25 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
         img->flags |= FPI_IMAGE_PARTIAL;
         memcpy (img->data, squashed, sizeof (squashed));
         img->ppmm = GOODIX5503_PPMM;
+#ifdef GOODIX5503_USE_TOUCH
+        {
+          g_autoptr(GError) touch_err = NULL;
+          guint nfeats = 0;
+
+          if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5503,
+                                             img->data, &nfeats, &touch_err))
+            {
+              fp_dbg ("5503 goodix-touch retry (feats=%u%s%s)",
+                      nfeats, touch_err ? ": " : "",
+                      touch_err ? touch_err->message : "");
+              g_object_unref (img);
+              fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                           FP_DEVICE_RETRY_CENTER_FINGER);
+              fpi_ssm_next_state (ssm);
+              break;
+            }
+        }
+#endif /* GOODIX5503_USE_TOUCH */
         fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
       }
       fpi_ssm_next_state (ssm);
@@ -1364,9 +1386,12 @@ fpi_device_goodix5503_class_init (FpiDeviceGoodix5503Class *klass)
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   /* Touch sensor: one full frame per scan. */
-#ifdef HAVE_SIGFM
+#ifdef GOODIX5503_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_5503.enroll_max_frames;
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#endif /* GOODIX5503_USE_TOUCH / HAVE_SIGFM */
   image_class->img_width = GOODIX5503_WIDTH;
   image_class->img_height = GOODIX5503_HEIGHT;
 

@@ -247,3 +247,36 @@ sudo ninja -C build-touch-test install && sudo ldconfig && sudo systemctl restar
 # then re-enroll (old enclave print 7 is FPI_PRINT_ENCLAVE) and run fprintd-verify
 ```
 *(Rollback anytime: `sudo ninja -C build-enclave-install install && sudo ldconfig && sudo systemctl restart fprintd`.)*
+
+---
+
+## 8. Phase 3/4 Cross-Driver Rollout (`-Dgoodix-touch-drivers=...`)
+
+Extended the unified `goodix-touch` matcher to **all 11 `FpImageDevice` Goodix TLS drivers** using a single declarative build option and a shared header helper:
+
+- **Build option (`meson_options.txt`, `meson.build`):**
+  - Added `-Dgoodix-touch-drivers` array option (e.g. `goodix5f10,goodix511,goodix581a` or `all`).
+  - Explicit `-Dgoodix55a2-matcher` / `-Dgoodix55x4-matcher` values take precedence over `goodix-touch-drivers=all`.
+- **Shared driver helper (`libfprint/drivers/goodix-touch/goodix-touch-driver.h`):**
+  - `goodix_touch_attach_probe_u16()` (direct 12-bit extraction for `53x5`, `gxfp5130`)
+  - `goodix_touch_attach_probe_u8()` (8-bit extraction for `5f10`, `511`, `5125`, `581a`, `5503`, `53xd`)
+  - `goodix_touch_attach_probe_u8_half()` (`2×2` downsample helper for upscaled `5e0a` `128×160 → 64×80`)
+- **Drivers wired in Phase 3/4:**
+
+| Driver | Native Size | Macro | Input Path | Notes |
+|---|---|---|---|---|
+| `goodix5f10` | `176×54` | `GOODIX5F10_USE_TOUCH` | `img->data` (u8) | Already `PRESS`; replaces `sigfm`/`nbis` |
+| `goodix511` | `64×80` | `GOODIX511_USE_TOUCH` | `img->data` (u8) | Both burst & single capture sites wired |
+| `goodix5125` | `80×64` | `GOODIX5125_USE_TOUCH` | `img->data` (u8) | Takes precedence over `chicago`/`sigfm` when opted in |
+| `goodix581a` | `80×64` | `GOODIX581A_USE_TOUCH` | `img->data` (u8) | Replaces `sigfm`/`nbis` |
+| `goodix5503` | `64×80` | `GOODIX5503_USE_TOUCH` | `img->data` (u8) | Replaces `sigfm`/`nbis` |
+| `goodix53xd` | `64×80` | `GOODIX53XD_USE_TOUCH` | `img->data` (u8) | Relaxed `538d` `#ifndef HAVE_SIGFM` gate + guarded `goodix53xd_match.c` SIGFM funcs so it builds OpenCV-free |
+| `goodix5e0a` | `64×80` | `GOODIX5E0A_USE_TOUCH` | `2×2` downsample if `128×160` | Handles both native and upscaled frames |
+| `goodix53x5` | `108×88` | `GOODIX53X5_USE_TOUCH` | raw 12-bit `pixels` | Skips 2× NBIS bilinear upscale hack |
+| `gxfp5130` | `176×54` | `GXFP5130_USE_TOUCH` | raw 12-bit `img->pixels` | Replaces `sigfm`/`nbis` |
+
+*(Note: `goodix533c` is a standalone custom `FpDevice` driver rather than `FpImageDevice`, so it stays on its own `sigfm` path for now — `GOODIX_TOUCH_PROFILE_533C` is already ready when it migrates to `FpImageDevice`.)*
+
+### Verification
+- `build-all-touch` (all 11 `FpImageDevice` Goodix TLS drivers, `-Dgoodix-touch-drivers=all`, **OpenCV-free**): **`20/20` passed, `0` failed, `21` skipped**.
+- Note: only `27c6:55a2` is validated on real hardware in this tree; all other profiles keep conservative `accept_threshold = 0.30` and `min_empty_mean/max_empty_std = 0.0` until real captures are contributed.

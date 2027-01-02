@@ -45,6 +45,9 @@
 #include "goodix-tls-proto.h"
 #include "goodix-tls-psk.h"
 #include "goodix-tls-session.h"
+#ifdef GOODIX53XD_USE_TOUCH
+#include "goodix-touch/goodix-touch-driver.h"
+#endif /* GOODIX53XD_USE_TOUCH */
 
 #include "fpi-assembling.h"
 #include "fpi-byte-utils.h"
@@ -964,7 +967,7 @@ dev_open (FpImageDevice *device)
       explicit_bzero (hash, sizeof (hash));
     }
 
-#ifndef HAVE_SIGFM
+#if !defined(HAVE_SIGFM) && !defined(GOODIX53XD_USE_TOUCH)
   if (profile_of (self) == GOODIX53XD_PROFILE_538D)
     {
       g_set_error_literal (&error, FP_DEVICE_ERROR,
@@ -1310,6 +1313,25 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
         FpImage *img = process_frame (self);
         fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self),
                                                FALSE);
+#ifdef GOODIX53XD_USE_TOUCH
+        {
+          g_autoptr(GError) touch_err = NULL;
+          guint nfeats = 0;
+
+          if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_53XD,
+                                             img->data, &nfeats, &touch_err))
+            {
+              fp_dbg ("53xd goodix-touch retry (feats=%u%s%s)",
+                      nfeats, touch_err ? ": " : "",
+                      touch_err ? touch_err->message : "");
+              g_object_unref (img);
+              fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                           FP_DEVICE_RETRY_CENTER_FINGER);
+              fpi_ssm_mark_completed (ssm);
+              break;
+            }
+        }
+#endif /* GOODIX53XD_USE_TOUCH */
         fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
         fpi_ssm_mark_completed (ssm);
       }
@@ -1412,7 +1434,26 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
         fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self),
                                                FALSE);
         if (img)
-          fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+          {
+#ifdef GOODIX53XD_USE_TOUCH
+            g_autoptr(GError) touch_err = NULL;
+            guint nfeats = 0;
+
+            if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_53XD,
+                                               img->data, &nfeats, &touch_err))
+              {
+                fp_dbg ("53xd goodix-touch retry (feats=%u%s%s)",
+                        nfeats, touch_err ? ": " : "",
+                        touch_err ? touch_err->message : "");
+                g_object_unref (img);
+                fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                             FP_DEVICE_RETRY_CENTER_FINGER);
+                fpi_ssm_mark_completed (ssm);
+                break;
+              }
+#endif /* GOODIX53XD_USE_TOUCH */
+            fpi_image_device_image_captured (FP_IMAGE_DEVICE (self), img);
+          }
         fpi_ssm_mark_completed (ssm);
       }
       break;
@@ -1525,13 +1566,19 @@ fpi_device_goodix53xd_class_init (FpiDeviceGoodix53xdClass *klass)
   device_class->full_name = "Goodix 27c6:538d / 27c6:521d";
   device_class->type = FP_DEVICE_TYPE_USB;
   device_class->id_table = id_table;
+#ifdef GOODIX53XD_USE_TOUCH
+  device_class->nr_enroll_stages = GOODIX_TOUCH_PROFILE_53XD.enroll_max_frames;
+#else
   device_class->nr_enroll_stages = GOODIX53XD_ENROLL_SAMPLES;
+#endif /* GOODIX53XD_USE_TOUCH */
   device_class->scan_type = FP_SCAN_TYPE_PRESS;
 
   image_class->bz3_threshold = GOODIX53XD_BZ3_THRESHOLD;
-#ifdef HAVE_SIGFM
+#ifdef GOODIX53XD_USE_TOUCH
+  image_class->algorithm = FPI_PRINT_GOODIX_TOUCH;
+#elif defined(HAVE_SIGFM)
   image_class->algorithm = FPI_PRINT_SIGFM;
-#endif /* HAVE_SIGFM */
+#endif /* GOODIX53XD_USE_TOUCH / HAVE_SIGFM */
   image_class->img_width = GOODIX53XD_WIDTH;
   image_class->img_height = GOODIX53XD_HEIGHT;
 
