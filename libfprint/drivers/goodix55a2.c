@@ -49,6 +49,10 @@
 #define GOODIX55A2_FINGER_OFF_FRAMES 3
 #ifdef HAVE_GOODIX_ENCLAVE
 #define GOODIX55A2_TOUCH_MIN_FEATURES 12u
+#define GOODIX55A2_TOUCH_GOOD_FEATURES 48u
+#define GOODIX55A2_TOUCH_GOOD_MEAN 100.0
+#define GOODIX55A2_TOUCH_MAX_SAT0_PCT 20u
+#define GOODIX55A2_TOUCH_BEST_WINDOW 3u
 #define GOODIX55A2_TOUCH_MAX_FRAMES 8u
 #endif /* HAVE_GOODIX_ENCLAVE */
 
@@ -125,6 +129,13 @@ struct _FpiDeviceGoodix55a2
   guint          swipe_raw_count;
   guint8         last_stripe[GOODIX55A2_STRIPE_PIXELS];
   gboolean       have_last_stripe;
+#ifdef HAVE_GOODIX_ENCLAVE
+  gboolean             touch_have_best;
+  guint8               touch_best_stripe[GOODIX55A2_STRIPE_PIXELS];
+  GoodixEnclaveFeature touch_best_feats[GOODIX_ENCLAVE_MAX_FEATURES];
+  guint                touch_best_nfeats;
+  gint                 touch_best_score;
+#endif /* HAVE_GOODIX_ENCLAVE */
 };
 
 G_DECLARE_FINAL_TYPE (FpiDeviceGoodix55a2, fpi_device_goodix55a2,
@@ -1546,6 +1557,11 @@ clear_swipe_frames (FpiDeviceGoodix55a2 *self)
   self->swipe_frame_count = 0;
   self->swipe_raw_count = 0;
   self->have_last_stripe = FALSE;
+#ifdef HAVE_GOODIX_ENCLAVE
+  self->touch_have_best = FALSE;
+  self->touch_best_nfeats = 0;
+  self->touch_best_score = G_MININT;
+#endif /* HAVE_GOODIX_ENCLAVE */
 }
 
 #ifndef HAVE_GOODIX_ENCLAVE
@@ -1632,10 +1648,51 @@ goodix55a2_debug_dump_image (FpImage *image)
 #ifdef HAVE_GOODIX_ENCLAVE
 /*
  * Windows-style touch capture for the enclave matcher: capture a single
- * flat-fielded, normalized, cropped 168x48 frame per tap. Enrollment builds
- * a multi-subtemplate gallery across distinct placements/edges of the finger
- * (requiring lift-and-tap via AWAIT_FINGER_OFF between stages).
+ * flat-fielded, normalized, cropped 168x48 frame per tap. Strong frames
+ * submit immediately; marginal/partial initial touch-down frames sample up
+ * to GOODIX55A2_TOUCH_BEST_WINDOW frames and submit the highest-scoring one.
+ * Enrollment builds a multi-subtemplate gallery across distinct placements
+ * and edges of the finger (requiring lift-and-tap via AWAIT_FINGER_OFF).
  */
+static void
+emit_touch_best (FpiDeviceGoodix55a2 *self)
+{
+  g_autoptr(FpImage) image = NULL;
+  GoodixEnclaveProbe *probe = NULL;
+  GoodixEnclaveTemplate *tpl = NULL;
+  GBytes *packed = NULL;
+
+  probe = goodix_enclave_probe_new ();
+  probe->count = self->touch_best_nfeats;
+  memcpy (probe->feats, self->touch_best_feats,
+          self->touch_best_nfeats * sizeof (*self->touch_best_feats));
+  tpl = goodix_enclave_template_from_features (self->touch_best_feats,
+                                               self->touch_best_nfeats);
+  packed = goodix_enclave_template_pack (tpl, NULL);
+  goodix_enclave_template_free (tpl);
+  if (packed)
+    {
+      gsize plen = g_bytes_get_size (packed);
+      probe->packed_template = g_malloc (plen);
+      memcpy (probe->packed_template, g_bytes_get_data (packed, NULL), plen);
+      probe->packed_len = plen;
+      g_bytes_unref (packed);
+    }
+
+  fp_dbg ("GF3206 enclave extracted %u features from %ux%u touch (score %d)",
+          self->touch_best_nfeats, GOODIX55A2_STRIPE_WIDTH,
+          GOODIX55A2_STRIPE_HEIGHT, self->touch_best_score);
+
+  image = fp_image_new (GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
+  memcpy (image->data, self->touch_best_stripe, GOODIX55A2_STRIPE_PIXELS);
+  fp_image_set_enclave_probe (image, probe);
+  goodix55a2_debug_dump_image (image);
+  image->ppmm = GOODIX55A2_PPMM;
+  image->flags |= FPI_IMAGE_PARTIAL;
+  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
+                                   g_steal_pointer (&image));
+}
+
 static gboolean
 submit_touch_frame (FpiDeviceGoodix55a2 *self)
 {
@@ -1645,10 +1702,12 @@ submit_touch_frame (FpiDeviceGoodix55a2 *self)
   GoodixEnclaveFeature feats[GOODIX_ENCLAVE_MAX_FEATURES];
   guint nfeats = 0;
   g_autoptr(GError) probe_error = NULL;
-  g_autoptr(FpImage) image = NULL;
-  GoodixEnclaveProbe *probe = NULL;
-  GoodixEnclaveTemplate *tpl = NULL;
-  GBytes *packed = NULL;
+  guint64 sum = 0;
+  guint sat0 = 0;
+  gdouble mean;
+  guint sat0_pct;
+  gint score;
+  gboolean strong;
   gboolean ok;
 
   goodix55a2_normalize (self->corrected, full);
@@ -1656,7 +1715,15 @@ submit_touch_frame (FpiDeviceGoodix55a2 *self)
   goodix55a2_stripe_contrast (stripe);
 
   for (gsize i = 0; i < GOODIX55A2_STRIPE_PIXELS; i++)
-    raw12[i] = (guint16) stripe[i] << 4;
+    {
+      guint8 v = stripe[i];
+      sum += v;
+      if (v == 0)
+        sat0++;
+      raw12[i] = (guint16) v << 4;
+    }
+  mean = (gdouble) sum / (gdouble) GOODIX55A2_STRIPE_PIXELS;
+  sat0_pct = (sat0 * 100u) / GOODIX55A2_STRIPE_PIXELS;
 
   ok = goodix_enclave_extract_features (raw12, GOODIX55A2_STRIPE_WIDTH,
                                         GOODIX55A2_STRIPE_HEIGHT,
@@ -1671,32 +1738,31 @@ submit_touch_frame (FpiDeviceGoodix55a2 *self)
       return FALSE;
     }
 
-  probe = goodix_enclave_probe_new ();
-  probe->count = nfeats;
-  memcpy (probe->feats, feats, nfeats * sizeof (*feats));
-  tpl = goodix_enclave_template_from_features (feats, nfeats);
-  packed = goodix_enclave_template_pack (tpl, NULL);
-  goodix_enclave_template_free (tpl);
-  if (packed)
+  /* Strongly prefer more features, then lower black-clipping, then exposure. */
+  score = (gint) nfeats * 100 - (gint) sat0_pct * 80 +
+          MIN ((gint) mean, 150) / 2;
+  if (!self->touch_have_best || score > self->touch_best_score)
     {
-      gsize plen = g_bytes_get_size (packed);
-      probe->packed_template = g_malloc (plen);
-      memcpy (probe->packed_template, g_bytes_get_data (packed, NULL), plen);
-      probe->packed_len = plen;
-      g_bytes_unref (packed);
+      self->touch_have_best = TRUE;
+      memcpy (self->touch_best_stripe, stripe, GOODIX55A2_STRIPE_PIXELS);
+      memcpy (self->touch_best_feats, feats, nfeats * sizeof (*feats));
+      self->touch_best_nfeats = nfeats;
+      self->touch_best_score = score;
     }
 
-  fp_dbg ("GF3206 enclave extracted %u features from %ux%u touch",
-          nfeats, GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
+  strong = (nfeats >= GOODIX55A2_TOUCH_GOOD_FEATURES &&
+            mean >= GOODIX55A2_TOUCH_GOOD_MEAN &&
+            sat0_pct <= GOODIX55A2_TOUCH_MAX_SAT0_PCT);
+  if (!strong && self->swipe_raw_count < GOODIX55A2_TOUCH_BEST_WINDOW)
+    {
+      fp_dbg ("GF3206 enclave marginal touch (feats=%u mean=%.1f sat0=%u%% "
+              "score=%d); sampling %u/%u",
+              nfeats, mean, sat0_pct, score,
+              self->swipe_raw_count, GOODIX55A2_TOUCH_BEST_WINDOW);
+      return FALSE;
+    }
 
-  image = fp_image_new (GOODIX55A2_STRIPE_WIDTH, GOODIX55A2_STRIPE_HEIGHT);
-  memcpy (image->data, stripe, GOODIX55A2_STRIPE_PIXELS);
-  fp_image_set_enclave_probe (image, probe);
-  goodix55a2_debug_dump_image (image);
-  image->ppmm = GOODIX55A2_PPMM;
-  image->flags |= FPI_IMAGE_PARTIAL;
-  fpi_image_device_image_captured (FP_IMAGE_DEVICE (self),
-                                   g_steal_pointer (&image));
+  emit_touch_best (self);
   return TRUE;
 }
 #else
@@ -1845,21 +1911,25 @@ scan_run_state (FpiSsm *ssm,
                   }
                 if (self->swipe_raw_count >= GOODIX55A2_TOUCH_MAX_FRAMES)
                   {
-                    clear_swipe_frames (self);
-                    if (!self->deactivating)
+                    if (self->touch_have_best)
+                      emit_touch_best (self);
+                    else if (!self->deactivating)
                       fpi_image_device_retry_scan (
                         FP_IMAGE_DEVICE (self),
                         FP_DEVICE_RETRY_CENTER_FINGER);
+                    clear_swipe_frames (self);
                     fpi_ssm_mark_completed (ssm);
                     return;
                   }
               }
             else if (self->finger_off_count >= GOODIX55A2_FINGER_OFF_FRAMES)
               {
-                clear_swipe_frames (self);
-                if (!self->deactivating)
+                if (self->touch_have_best)
+                  emit_touch_best (self);
+                else if (!self->deactivating)
                   fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
                                                FP_DEVICE_RETRY_CENTER_FINGER);
+                clear_swipe_frames (self);
                 fpi_ssm_mark_completed (ssm);
                 return;
               }
@@ -2332,9 +2402,9 @@ fpi_device_goodix55a2_class_init (FpiDeviceGoodix55a2Class *klass)
    * sibling Goodix TLS driver goodix511 uses 24 for this sensor family. */
   image_class->bz3_threshold = 26;
 #ifdef HAVE_GOODIX_ENCLAVE
-  /* UNVALIDATED: enclave enroll accumulates 12-16 frames. */
+  /* Enclave touch enroll captures 16 placements/edges across the finger. */
   image_class->algorithm = FPI_PRINT_ENCLAVE;
-  device_class->nr_enroll_stages = GOODIX_ENCLAVE_ENROLL_MIN_FRAMES;
+  device_class->nr_enroll_stages = GOODIX_ENCLAVE_ENROLL_MAX_FRAMES;
 #endif /* HAVE_GOODIX_ENCLAVE */
   image_class->img_open = dev_open;
   image_class->img_close = dev_close;

@@ -1171,7 +1171,16 @@ fpi_device_open_complete (FpDevice *device, GError *error)
     fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_BOOL,
                                     GUINT_TO_POINTER (TRUE));
   else
-    fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_ERROR, error);
+    {
+      if (priv->type == FP_DEVICE_TYPE_USB && priv->usb_device)
+        {
+          g_autoptr(GError) close_error = NULL;
+          if (!g_usb_device_close (priv->usb_device, &close_error))
+            g_debug ("Failed to close USB device after open error: %s",
+                     close_error ? close_error->message : "unknown");
+        }
+      fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_ERROR, error);
+    }
 }
 
 /**
