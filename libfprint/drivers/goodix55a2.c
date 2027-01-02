@@ -19,6 +19,7 @@
 #include "drivers_api.h"
 #include "goodix55a2.h"
 #include "goodix55a2-secrets.h"
+#include "goodix-tls-image.h"
 #include "goodix-tls-session.h"
 #include "goodix-tls-config.h"
 #include "goodix-tls-nngate.h"
@@ -31,13 +32,10 @@
 #include "fpi-log.h"
 #include "fp-image-device-private.h"
 
-#include <glib/gstdio.h>
-#include <math.h>
 #include <string.h>
 
 #define GOODIX55A2_CAL_CACHE_PATH "/var/lib/fprint/goodix55a2-calibration.bin"
 #define GOODIX55A2_CAL_CACHE_MAGIC "GX55A2CL"
-#define GOODIX55A2_CAL_CACHE_VERSION 1u
 /* Empty GF3206 baseline measured mean=2577.3 std=124.3; finger-on measured
  * mean=1465.4 std=271.6. Reject finger-polluted baselines in cache I/O. */
 #define GOODIX55A2_CAL_MIN_EMPTY_MEAN 1900.0
@@ -357,7 +355,7 @@ exchange_consume_reply (FpiSsm *ssm)
            * starts with a clean rx_buffer. */
           fp_warn ("GF3206: discarding %" G_GSIZE_FORMAT
                    " unexpected bytes after reply",
-                   self->rx_buffer->len);
+                   (gsize) self->rx_buffer->len);
           g_byte_array_set_size (self->rx_buffer, 0);
         }
       fpi_ssm_mark_completed (ssm);
@@ -806,148 +804,64 @@ calibration_get_otp (FpiDeviceGoodix55a2 *self,
   *fdt_out = fdt;
 }
 
-static gboolean
-calibration_baseline_looks_empty (const guint16 *baseline,
-                                  gdouble       *mean_out,
-                                  gdouble       *std_out)
+static void
+calibration_make_params (FpiDeviceGoodix55a2     *self,
+                         GoodixTlsCalCacheParams *params)
 {
-  gdouble sum = 0.0;
-  gdouble sum_sq = 0.0;
-  guint count = 0;
-  gdouble mean;
-  gdouble var;
-  gdouble stddev;
+  guint32 tcode = 0, fdt = 0;
 
-  for (guint y = GOODIX55A2_STRIPE_CROP_Y;
-       y + GOODIX55A2_STRIPE_CROP_Y < GOODIX55A2_IMAGE_HEIGHT; y++)
-    {
-      for (guint x = GOODIX55A2_STRIPE_CROP_X;
-           x + GOODIX55A2_STRIPE_CROP_X < GOODIX55A2_IMAGE_WIDTH; x++)
-        {
-          gdouble v = (gdouble) baseline[y * GOODIX55A2_IMAGE_WIDTH + x];
-          sum += v;
-          sum_sq += v * v;
-          count++;
-        }
-    }
-
-  mean = count ? sum / count : 0.0;
-  var = count ? (sum_sq / count) - (mean * mean) : 0.0;
-  stddev = var > 0.0 ? sqrt (var) : 0.0;
-  if (mean_out)
-    *mean_out = mean;
-  if (std_out)
-    *std_out = stddev;
-  return mean >= GOODIX55A2_CAL_MIN_EMPTY_MEAN &&
-         stddev <= GOODIX55A2_CAL_MAX_EMPTY_STD;
+  calibration_get_otp (self, &tcode, &fdt);
+  *params = (GoodixTlsCalCacheParams) {
+    .path = GOODIX55A2_CAL_CACHE_PATH,
+    .magic = GOODIX55A2_CAL_CACHE_MAGIC,
+    .width = GOODIX55A2_IMAGE_WIDTH,
+    .height = GOODIX55A2_IMAGE_HEIGHT,
+    .crop_x = GOODIX55A2_STRIPE_CROP_X,
+    .crop_y = GOODIX55A2_STRIPE_CROP_Y,
+    .tag_a = tcode,
+    .tag_b = fdt,
+    .min_empty_mean = GOODIX55A2_CAL_MIN_EMPTY_MEAN,
+    .max_empty_std = GOODIX55A2_CAL_MAX_EMPTY_STD,
+  };
 }
 
 static gboolean
 calibration_cache_load (FpiDeviceGoodix55a2 *self)
 {
-  const gsize hdr_len = 8 + 5 * 4;
-  const gsize data_len = GOODIX55A2_IMAGE_PIXELS * sizeof (*self->baseline);
-  const gsize hash_len = 32;
-  const gsize expected_len = hdr_len + data_len + hash_len;
-  g_autofree gchar *buf = NULL;
-  g_autoptr(GChecksum) ck = NULL;
-  guint8 digest[32];
-  gsize digest_len = sizeof (digest);
-  gsize len = 0;
-  guint32 tcode = 0, fdt = 0;
+  GoodixTlsCalCacheParams params;
+  g_autoptr(GError) load_error = NULL;
 
-  if (!g_file_get_contents (GOODIX55A2_CAL_CACHE_PATH, &buf, &len, NULL))
-    return FALSE;
-  if (len != expected_len)
-    return FALSE;
-  if (memcmp (buf, GOODIX55A2_CAL_CACHE_MAGIC, 8) != 0)
-    return FALSE;
-
-  const guint8 *p = (const guint8 *) buf;
-  calibration_get_otp (self, &tcode, &fdt);
-  if (FP_READ_UINT32_LE (p + 8)  != GOODIX55A2_CAL_CACHE_VERSION ||
-      FP_READ_UINT32_LE (p + 12) != GOODIX55A2_IMAGE_WIDTH ||
-      FP_READ_UINT32_LE (p + 16) != GOODIX55A2_IMAGE_HEIGHT ||
-      FP_READ_UINT32_LE (p + 20) != tcode ||
-      FP_READ_UINT32_LE (p + 24) != fdt)
-    return FALSE;
-
-  ck = g_checksum_new (G_CHECKSUM_SHA256);
-  g_checksum_update (ck, p, hdr_len + data_len);
-  g_checksum_get_digest (ck, digest, &digest_len);
-  if (digest_len != hash_len ||
-      memcmp (digest, p + hdr_len + data_len, hash_len) != 0)
-    return FALSE;
-
-  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+  calibration_make_params (self, &params);
+  if (!goodix_tls_image_cal_cache_load (&params, self->baseline, &load_error))
     {
-      self->baseline[i] = FP_READ_UINT16_LE (p + hdr_len + i * 2);
-      self->kr_q13[i] = GOODIX55A2_Q13_ONE;
+      if (load_error && !g_error_matches (load_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+        fp_dbg ("GF3206 ignoring calibration cache: %s", load_error->message);
+      return FALSE;
     }
 
-  {
-    gdouble mean = 0.0, stddev = 0.0;
-    if (!calibration_baseline_looks_empty (self->baseline, &mean, &stddev))
-      {
-        fp_warn ("GF3206 ignoring cached calibration with finger-like stats "
-                 "(mean=%.1f std=%.1f)", mean, stddev);
-        return FALSE;
-      }
-  }
+  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
+    self->kr_q13[i] = GOODIX55A2_Q13_ONE;
 
   fp_dbg ("GF3206 loaded cached calibration from %s (tcode=0x%x fdt=0x%x)",
-          GOODIX55A2_CAL_CACHE_PATH, tcode, fdt);
+          params.path, params.tag_a, params.tag_b);
   return TRUE;
 }
 
 static void
 calibration_cache_save (FpiDeviceGoodix55a2 *self)
 {
-  const gsize hdr_len = 8 + 5 * 4;
-  const gsize data_len = GOODIX55A2_IMAGE_PIXELS * sizeof (*self->baseline);
-  const gsize hash_len = 32;
-  const gsize total_len = hdr_len + data_len + hash_len;
-  g_autofree guint8 *buf = g_malloc (total_len);
-  g_autoptr(GChecksum) ck = NULL;
+  GoodixTlsCalCacheParams params;
   g_autoptr(GError) save_error = NULL;
-  gsize digest_len = hash_len;
-  guint32 tcode = 0, fdt = 0;
 
-  {
-    gdouble mean = 0.0, stddev = 0.0;
-    if (!calibration_baseline_looks_empty (self->baseline, &mean, &stddev))
-      {
-        fp_warn ("GF3206 not caching baseline with finger-like stats "
-                 "(mean=%.1f std=%.1f)", mean, stddev);
-        return;
-      }
-  }
-
-  calibration_get_otp (self, &tcode, &fdt);
-  memcpy (buf, GOODIX55A2_CAL_CACHE_MAGIC, 8);
-  FP_WRITE_UINT32_LE (buf + 8,  GOODIX55A2_CAL_CACHE_VERSION);
-  FP_WRITE_UINT32_LE (buf + 12, GOODIX55A2_IMAGE_WIDTH);
-  FP_WRITE_UINT32_LE (buf + 16, GOODIX55A2_IMAGE_HEIGHT);
-  FP_WRITE_UINT32_LE (buf + 20, tcode);
-  FP_WRITE_UINT32_LE (buf + 24, fdt);
-  for (guint i = 0; i < GOODIX55A2_IMAGE_PIXELS; i++)
-    FP_WRITE_UINT16_LE (buf + hdr_len + i * 2, self->baseline[i]);
-
-  ck = g_checksum_new (G_CHECKSUM_SHA256);
-  g_checksum_update (ck, buf, hdr_len + data_len);
-  g_checksum_get_digest (ck, buf + hdr_len + data_len, &digest_len);
-
-  if (!g_file_set_contents (GOODIX55A2_CAL_CACHE_PATH,
-                            (const gchar *) buf, total_len, &save_error))
+  calibration_make_params (self, &params);
+  if (!goodix_tls_image_cal_cache_save (&params, self->baseline, &save_error))
     {
       fp_dbg ("GF3206 could not save calibration cache %s: %s",
-              GOODIX55A2_CAL_CACHE_PATH,
-              save_error ? save_error->message : "unknown");
+              params.path, save_error ? save_error->message : "unknown");
       return;
     }
-  g_chmod (GOODIX55A2_CAL_CACHE_PATH, 0600);
   fp_dbg ("GF3206 saved calibration cache to %s (tcode=0x%x fdt=0x%x)",
-          GOODIX55A2_CAL_CACHE_PATH, tcode, fdt);
+          params.path, params.tag_a, params.tag_b);
 }
 
 static void

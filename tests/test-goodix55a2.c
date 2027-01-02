@@ -10,6 +10,7 @@
  */
 
 #include <glib.h>
+#include <glib/gstdio.h>
 
 #include "drivers/goodix55a2.h"
 #include "drivers/goodix-tls-image.h"
@@ -1970,6 +1971,79 @@ test_audit_regressions (void)
   g_assert_false (goodix_tls_image_calibration_stable (NULL, 0, 2, 2, 1, 4, tiny, 24.0, NULL));
 }
 
+static void
+test_cal_cache (void)
+{
+  g_autofree gchar *dir = g_dir_make_tmp ("gx-cal-test-XXXXXX", NULL);
+  g_autofree gchar *path = g_build_filename (dir, "cal.bin", NULL);
+  const guint w = 24, h = 16;
+  const gsize n = (gsize) w * h;
+  g_autofree guint16 *clean = g_new (guint16, n);
+  g_autofree guint16 *finger = g_new (guint16, n);
+  g_autofree guint16 *loaded = g_new0 (guint16, n);
+  g_autoptr(GError) err = NULL;
+
+  for (gsize i = 0; i < n; i++)
+    {
+      clean[i] = (guint16) (2500 + (i % 100));       /* mean ~2550, std ~29 */
+      finger[i] = (guint16) (1200 + (i % 2 ? 600 : 0)); /* mean ~1500, std ~300 */
+    }
+
+  GoodixTlsCalCacheParams p = {
+    .path = path,
+    .magic = "GX55A2CL",
+    .width = w,
+    .height = h,
+    .crop_x = 2,
+    .crop_y = 2,
+    .tag_a = 0x100,
+    .tag_b = 0x19,
+    .min_empty_mean = 1900.0,
+    .max_empty_std = 210.0,
+  };
+
+  /* Finger-like baseline must be refused on save. */
+  g_assert_false (goodix_tls_image_cal_cache_save (&p, finger, &err));
+  g_clear_error (&err);
+
+  /* Clean empty baseline saves and round-trips identically. */
+  g_assert_true (goodix_tls_image_cal_cache_save (&p, clean, &err));
+  g_assert_no_error (err);
+  g_assert_true (goodix_tls_image_cal_cache_load (&p, loaded, &err));
+  g_assert_no_error (err);
+  g_assert_cmpmem (clean, n * 2, loaded, n * 2);
+
+  /* Wrong OTP tag must fail. */
+  p.tag_a = 0x101;
+  g_assert_false (goodix_tls_image_cal_cache_load (&p, loaded, &err));
+  g_clear_error (&err);
+  p.tag_a = 0x100;
+
+  /* Corrupt payload byte must fail SHA-256 check. */
+  {
+    g_autofree gchar *raw = NULL;
+    gsize raw_len = 0;
+    g_assert_true (g_file_get_contents (path, &raw, &raw_len, NULL));
+    raw[30] ^= 0x01;
+    g_assert_true (g_file_set_contents (path, raw, raw_len, NULL));
+    g_assert_false (goodix_tls_image_cal_cache_load (&p, loaded, &err));
+    g_clear_error (&err);
+  }
+
+  /* Default magic + disabled guard (0.0, 0.0) round-trips any frame. */
+  p.magic = NULL;
+  p.min_empty_mean = 0.0;
+  p.max_empty_std = 0.0;
+  g_assert_true (goodix_tls_image_cal_cache_save (&p, finger, &err));
+  g_assert_no_error (err);
+  g_assert_true (goodix_tls_image_cal_cache_load (&p, loaded, &err));
+  g_assert_no_error (err);
+  g_assert_cmpmem (finger, n * 2, loaded, n * 2);
+
+  g_unlink (path);
+  g_rmdir (dir);
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -2076,6 +2150,8 @@ main (int argc, char *argv[])
                    test_recovery_constants);
   g_test_add_func ("/goodix55a2/audit/regressions",
                    test_audit_regressions);
+  g_test_add_func ("/goodix-tls-image/cal-cache",
+                   test_cal_cache);
 
   return g_test_run ();
 }

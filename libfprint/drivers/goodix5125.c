@@ -69,6 +69,10 @@ typedef struct
   guint       replies_received;
 } Goodix5125Exchange;
 
+#ifdef HAVE_GOODIX_CHICAGO
+#define GOODIX5125_CAL_CACHE_PATH "/var/lib/fprint/goodix5125-calibration.bin"
+#endif /* HAVE_GOODIX_CHICAGO */
+
 struct _FpiDeviceGoodix5125
 {
   FpImageDevice parent;
@@ -90,9 +94,10 @@ struct _FpiDeviceGoodix5125
   guint8 tls_psk[GOODIX5125_PSK_LEN];
 
 #ifdef HAVE_GOODIX_CHICAGO
-  /* ChicagoHS preprocessing state, built lazily from the first
-   * no-finger frame (the driver's ImageBase). UNVALIDATED. */
+  /* ChicagoHS preprocessing state, seeded from a cached or open-time
+   * no-finger ImageBase (never from a finger-on capture). UNVALIDATED. */
   GoodixChicagoPreprocessor *chicago_preprocessor;
+  guint16 chicago_base[GOODIX5125_FRAME_SIZE];
 #endif /* HAVE_GOODIX_CHICAGO */
 
 
@@ -411,6 +416,10 @@ enum open_states
   OPEN_TLS_CONNECT_PROCESS,
   OPEN_TLS_FINISH_PROCESS,
   OPEN_TLS_SETTLE,
+#ifdef HAVE_GOODIX_CHICAGO
+  OPEN_CHICAGO_BASE_CAPTURE,
+  OPEN_CHICAGO_BASE_BUILD,
+#endif /* HAVE_GOODIX_CHICAGO */
   OPEN_NUM_STATES,
 };
 
@@ -473,6 +482,10 @@ check_psk_read (FpiDeviceGoodix5125 *self,
     fp_warn ("5125: unexpected device PSK reply length: %u", length);
   return TRUE;
 }
+
+#ifdef HAVE_GOODIX_CHICAGO
+static void start_capture (FpiSsm *parent);
+#endif /* HAVE_GOODIX_CHICAGO */
 
 static void
 open_run_state (FpiSsm *ssm, FpDevice *device)
@@ -735,8 +748,73 @@ open_run_state (FpiSsm *ssm, FpDevice *device)
       }
 
     case OPEN_TLS_SETTLE:
+#ifdef HAVE_GOODIX_CHICAGO
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX5125_CAL_CACHE_PATH,
+          .width = GOODIX5125_WIDTH,
+          .height = GOODIX5125_HEIGHT,
+        };
+        g_autoptr(GError) cache_err = NULL;
+
+        if (!self->chicago_preprocessor &&
+            goodix_tls_image_cal_cache_load (&cal_params, self->chicago_base,
+                                             &cache_err))
+          {
+            self->chicago_preprocessor =
+              goodix_chicago_new_preprocessor (self->chicago_base, &error);
+            if (!self->chicago_preprocessor)
+              goto failure;
+            fp_dbg ("5125 loaded cached Chicago ImageBase from %s",
+                    cal_params.path);
+            fpi_ssm_mark_completed (ssm);
+            break;
+          }
+        if (self->chicago_preprocessor)
+          {
+            fpi_ssm_mark_completed (ssm);
+            break;
+          }
+        g_clear_error (&cache_err);
+      }
+#endif /* HAVE_GOODIX_CHICAGO */
       fpi_ssm_next_state_delayed (ssm, 10);
       break;
+
+#ifdef HAVE_GOODIX_CHICAGO
+    case OPEN_CHICAGO_BASE_CAPTURE:
+      /* Capture a dedicated no-finger ImageBase right after TLS settle,
+       * before scan activation can present a finger-on frame. */
+      start_capture (ssm);
+      break;
+
+    case OPEN_CHICAGO_BASE_BUILD:
+      {
+        GoodixTlsCalCacheParams cal_params = {
+          .path = GOODIX5125_CAL_CACHE_PATH,
+          .width = GOODIX5125_WIDTH,
+          .height = GOODIX5125_HEIGHT,
+        };
+        g_autoptr(GError) save_err = NULL;
+
+        memcpy (self->chicago_base, self->last_frame,
+                sizeof (self->chicago_base));
+        g_clear_pointer (&self->chicago_preprocessor,
+                         goodix_chicago_preprocessor_free);
+        self->chicago_preprocessor =
+          goodix_chicago_new_preprocessor (self->chicago_base, &error);
+        if (!self->chicago_preprocessor)
+          goto failure;
+        if (!goodix_tls_image_cal_cache_save (&cal_params, self->chicago_base,
+                                              &save_err))
+          fp_dbg ("5125 could not cache Chicago ImageBase %s: %s",
+                  cal_params.path, save_err ? save_err->message : "unknown");
+        else
+          fp_dbg ("5125 saved Chicago ImageBase cache to %s", cal_params.path);
+        fpi_ssm_mark_completed (ssm);
+      }
+      break;
+#endif /* HAVE_GOODIX_CHICAGO */
 
     default:
       g_assert_not_reached ();
@@ -1026,10 +1104,9 @@ start_capture (FpiSsm *parent)
 /* ---- image pipeline: ported from goodix5xx.c / goodix5125.c ---- */
 
 #ifdef HAVE_GOODIX_CHICAGO
-/* Extract a ChicagoHS probe from the raw 12-bit frame. The first
- * (finger-off) frame seeds the preprocessor as ImageBase; poor
- * captures are reported to the caller via @error and the image is
- * dropped, matching the SIGFM/NBIS "retry" behaviour. */
+/* Extract a ChicagoHS probe from the raw 12-bit frame using the no-finger
+ * ImageBase preprocessor initialized during dev_open(). Never seed the
+ * preprocessor from self->last_frame (which holds a finger-on capture). */
 static gboolean
 chicago_extract_probe (FpiDeviceGoodix5125 *self,
                        FpImage             *img,
@@ -1040,13 +1117,9 @@ chicago_extract_probe (FpiDeviceGoodix5125 *self,
 
   if (!self->chicago_preprocessor)
     {
-      self->chicago_preprocessor =
-        goodix_chicago_new_preprocessor (self->last_frame, &local_error);
-      if (!self->chicago_preprocessor)
-        {
-          g_propagate_error (error, g_steal_pointer (&local_error));
-          return FALSE;
-        }
+      g_set_error_literal (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_GENERAL,
+                           "5125 Chicago preprocessor not initialized from no-finger ImageBase");
+      return FALSE;
     }
   probe = goodix_chicago_prepare_probe (self->chicago_preprocessor,
                                         self->last_frame, &local_error);

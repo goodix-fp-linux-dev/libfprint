@@ -126,3 +126,39 @@ void    goodix_tls_image_flat_field_fit (const guint16 *frame,
                                          const guint16 *reference,
                                          gsize          count,
                                          guint8        *out);
+
+/* Persistent empty-sensor calibration cache parameters.
+ * Format (LE): 8-byte magic + 5*u32 (version=1, width, height, tag_a, tag_b)
+ * + (width*height)*u16 baseline + 32-byte SHA-256 over header+baseline.
+ * Set min_empty_mean/max_empty_std to 0.0 to disable the empty-sensor guard
+ * on sensors whose baseline range has not been measured on hardware. */
+typedef struct {
+  const gchar *path;
+  const gchar *magic;           /* 8 bytes; NULL -> "GXTLSCL1" */
+  guint        width;
+  guint        height;
+  guint        crop_x;
+  guint        crop_y;
+  guint32      tag_a;           /* sensor-specific tag (e.g. OTP tcode) */
+  guint32      tag_b;           /* sensor-specific tag (e.g. OTP fdt_delta) */
+  gdouble      min_empty_mean;  /* 0.0 = disabled */
+  gdouble      max_empty_std;   /* 0.0 = disabled */
+} GoodixTlsCalCacheParams;
+
+gboolean goodix_tls_image_baseline_looks_empty (const guint16 *baseline,
+                                                guint          width,
+                                                guint          height,
+                                                guint          crop_x,
+                                                guint          crop_y,
+                                                gdouble        min_mean,
+                                                gdouble        max_std,
+                                                gdouble       *mean_out,
+                                                gdouble       *std_out);
+
+gboolean goodix_tls_image_cal_cache_load (const GoodixTlsCalCacheParams *params,
+                                          guint16                       *baseline,
+                                          GError                       **error);
+
+gboolean goodix_tls_image_cal_cache_save (const GoodixTlsCalCacheParams *params,
+                                          const guint16                 *baseline,
+                                          GError                       **error);

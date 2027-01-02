@@ -15,10 +15,17 @@
 #include "goodix-tls-image.h"
 
 #include "fpi-assembling.h"
+#include "fpi-byte-utils.h"
 #include "fpi-device.h"
 
+#include <glib/gstdio.h>
 #include <math.h>
 #include <string.h>
+
+#define GOODIX_TLS_CAL_CACHE_DEFAULT_MAGIC "GXTLSCL1"
+#define GOODIX_TLS_CAL_CACHE_VERSION 1u
+#define GOODIX_TLS_CAL_CACHE_HDR_LEN (8u + 5u * 4u)
+#define GOODIX_TLS_CAL_CACHE_HASH_LEN 32u
 
 static gint
 compare_u16 (gconstpointer a,
@@ -673,4 +680,208 @@ goodix_tls_image_mean_abs_diff (const guint8 *a,
     sum += a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
 
   return (guint) (sum / n);
+}
+
+gboolean
+goodix_tls_image_baseline_looks_empty (const guint16 *baseline,
+                                       guint          width,
+                                       guint          height,
+                                       guint          crop_x,
+                                       guint          crop_y,
+                                       gdouble        min_mean,
+                                       gdouble        max_std,
+                                       gdouble       *mean_out,
+                                       gdouble       *std_out)
+{
+  gdouble sum = 0.0;
+  gdouble sum_sq = 0.0;
+  guint count = 0;
+  gdouble mean;
+  gdouble var;
+  gdouble stddev;
+
+  g_return_val_if_fail (baseline != NULL && width > 0 && height > 0, FALSE);
+  if (crop_x * 2 >= width || crop_y * 2 >= height)
+    {
+      crop_x = 0;
+      crop_y = 0;
+    }
+
+  for (guint y = crop_y; y + crop_y < height; y++)
+    {
+      for (guint x = crop_x; x + crop_x < width; x++)
+        {
+          gdouble v = (gdouble) baseline[(gsize) y * width + x];
+          sum += v;
+          sum_sq += v * v;
+          count++;
+        }
+    }
+
+  mean = count ? sum / count : 0.0;
+  var = count ? (sum_sq / count) - (mean * mean) : 0.0;
+  stddev = var > 0.0 ? sqrt (var) : 0.0;
+  if (mean_out)
+    *mean_out = mean;
+  if (std_out)
+    *std_out = stddev;
+
+  if (min_mean > 0.0 && mean < min_mean)
+    return FALSE;
+  if (max_std > 0.0 && stddev > max_std)
+    return FALSE;
+  return TRUE;
+}
+
+gboolean
+goodix_tls_image_cal_cache_load (const GoodixTlsCalCacheParams *params,
+                                 guint16                       *baseline,
+                                 GError                       **error)
+{
+  const gchar *magic;
+  gsize pixels;
+  gsize data_len;
+  gsize expected_len;
+  g_autofree gchar *buf = NULL;
+  g_autoptr(GChecksum) ck = NULL;
+  guint8 digest[GOODIX_TLS_CAL_CACHE_HASH_LEN];
+  gsize digest_len = sizeof (digest);
+  gsize len = 0;
+  const guint8 *p;
+
+  g_return_val_if_fail (params != NULL && params->path != NULL &&
+                        baseline != NULL &&
+                        params->width > 0 && params->height > 0,
+                        FALSE);
+
+  magic = params->magic ? params->magic : GOODIX_TLS_CAL_CACHE_DEFAULT_MAGIC;
+  pixels = (gsize) params->width * params->height;
+  data_len = pixels * sizeof (*baseline);
+  expected_len = GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len +
+                 GOODIX_TLS_CAL_CACHE_HASH_LEN;
+
+  if (!g_file_get_contents (params->path, &buf, &len, error))
+    return FALSE;
+  if (len != expected_len)
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "calibration cache %s has unexpected size %" G_GSIZE_FORMAT
+                   " (expected %" G_GSIZE_FORMAT ")",
+                   params->path, len, expected_len);
+      return FALSE;
+    }
+
+  p = (const guint8 *) buf;
+  if (memcmp (p, magic, 8) != 0 ||
+      FP_READ_UINT32_LE (p + 8)  != GOODIX_TLS_CAL_CACHE_VERSION ||
+      FP_READ_UINT32_LE (p + 12) != params->width ||
+      FP_READ_UINT32_LE (p + 16) != params->height ||
+      FP_READ_UINT32_LE (p + 20) != params->tag_a ||
+      FP_READ_UINT32_LE (p + 24) != params->tag_b)
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "calibration cache %s header mismatch", params->path);
+      return FALSE;
+    }
+
+  ck = g_checksum_new (G_CHECKSUM_SHA256);
+  g_checksum_update (ck, p, GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len);
+  g_checksum_get_digest (ck, digest, &digest_len);
+  if (digest_len != GOODIX_TLS_CAL_CACHE_HASH_LEN ||
+      memcmp (digest, p + GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len,
+              GOODIX_TLS_CAL_CACHE_HASH_LEN) != 0)
+    {
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                   "calibration cache %s checksum mismatch", params->path);
+      return FALSE;
+    }
+
+  for (gsize i = 0; i < pixels; i++)
+    baseline[i] = FP_READ_UINT16_LE (p + GOODIX_TLS_CAL_CACHE_HDR_LEN + i * 2);
+
+  if (params->min_empty_mean > 0.0 || params->max_empty_std > 0.0)
+    {
+      gdouble mean = 0.0, stddev = 0.0;
+      if (!goodix_tls_image_baseline_looks_empty (baseline,
+                                                  params->width,
+                                                  params->height,
+                                                  params->crop_x,
+                                                  params->crop_y,
+                                                  params->min_empty_mean,
+                                                  params->max_empty_std,
+                                                  &mean, &stddev))
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                       "calibration cache %s has finger-like stats "
+                       "(mean=%.1f std=%.1f)", params->path, mean, stddev);
+          return FALSE;
+        }
+    }
+
+  return TRUE;
+}
+
+gboolean
+goodix_tls_image_cal_cache_save (const GoodixTlsCalCacheParams *params,
+                                 const guint16                 *baseline,
+                                 GError                       **error)
+{
+  const gchar *magic;
+  gsize pixels;
+  gsize data_len;
+  gsize total_len;
+  g_autofree guint8 *buf = NULL;
+  g_autoptr(GChecksum) ck = NULL;
+  gsize digest_len = GOODIX_TLS_CAL_CACHE_HASH_LEN;
+
+  g_return_val_if_fail (params != NULL && params->path != NULL &&
+                        baseline != NULL &&
+                        params->width > 0 && params->height > 0,
+                        FALSE);
+
+  if (params->min_empty_mean > 0.0 || params->max_empty_std > 0.0)
+    {
+      gdouble mean = 0.0, stddev = 0.0;
+      if (!goodix_tls_image_baseline_looks_empty (baseline,
+                                                  params->width,
+                                                  params->height,
+                                                  params->crop_x,
+                                                  params->crop_y,
+                                                  params->min_empty_mean,
+                                                  params->max_empty_std,
+                                                  &mean, &stddev))
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                       "refusing to cache baseline with finger-like stats "
+                       "(mean=%.1f std=%.1f)", mean, stddev);
+          return FALSE;
+        }
+    }
+
+  magic = params->magic ? params->magic : GOODIX_TLS_CAL_CACHE_DEFAULT_MAGIC;
+  pixels = (gsize) params->width * params->height;
+  data_len = pixels * sizeof (*baseline);
+  total_len = GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len +
+              GOODIX_TLS_CAL_CACHE_HASH_LEN;
+  buf = g_malloc (total_len);
+
+  memcpy (buf, magic, 8);
+  FP_WRITE_UINT32_LE (buf + 8,  GOODIX_TLS_CAL_CACHE_VERSION);
+  FP_WRITE_UINT32_LE (buf + 12, params->width);
+  FP_WRITE_UINT32_LE (buf + 16, params->height);
+  FP_WRITE_UINT32_LE (buf + 20, params->tag_a);
+  FP_WRITE_UINT32_LE (buf + 24, params->tag_b);
+  for (gsize i = 0; i < pixels; i++)
+    FP_WRITE_UINT16_LE (buf + GOODIX_TLS_CAL_CACHE_HDR_LEN + i * 2,
+                        baseline[i]);
+
+  ck = g_checksum_new (G_CHECKSUM_SHA256);
+  g_checksum_update (ck, buf, GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len);
+  g_checksum_get_digest (ck, buf + GOODIX_TLS_CAL_CACHE_HDR_LEN + data_len,
+                         &digest_len);
+
+  if (!g_file_set_contents (params->path, (const gchar *) buf, total_len, error))
+    return FALSE;
+  g_chmod (params->path, 0600);
+  return TRUE;
 }
