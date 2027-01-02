@@ -158,6 +158,110 @@ test_probe_pack_helper (void)
   g_assert_cmpfloat (d.score, >=, 0.9);
 }
 
+static guint32
+local_crc32 (const guint8 *data, gsize len)
+{
+  guint32 crc = 0xffffffffu;
+  for (gsize i = 0; i < len; i++)
+    {
+      crc ^= data[i];
+      for (gint b = 0; b < 8; b++)
+        crc = (crc & 1u) ? (crc >> 1) ^ 0xedb88320u : (crc >> 1);
+    }
+  return crc ^ 0xffffffffu;
+}
+
+static void
+put_u16 (guint8 *p, guint16 v)
+{
+  p[0] = (guint8) v;
+  p[1] = (guint8) (v >> 8);
+}
+
+static void
+put_u32 (guint8 *p, guint32 v)
+{
+  p[0] = (guint8) v;
+  p[1] = (guint8) (v >> 8);
+  p[2] = (guint8) (v >> 16);
+  p[3] = (guint8) (v >> 24);
+}
+
+static void
+assert_unpack_rejected (guint8 *buf, gsize len, const GoodixTouchProfile *exp)
+{
+  g_autoptr(GBytes) b = NULL;
+  g_autoptr(GError) err = NULL;
+
+  put_u32 (buf + len - 4, local_crc32 (buf, len - 4));
+  b = g_bytes_new (buf, len);
+  g_assert_null (goodix_touch_template_unpack (b, exp, &err));
+  g_assert_nonnull (err);
+}
+
+static void
+test_malformed_gxtch01 (void)
+{
+  GoodixTouchOptions opts = goodix_touch_default_options ();
+  g_autofree guint8 *img = g_malloc (168 * 48);
+  g_autoptr(GoodixTouchProbe) probe = NULL;
+  g_autoptr(GBytes) packed = NULL;
+  g_autoptr(GError) err = NULL;
+  gsize plen = 0;
+  const guint8 *pdata;
+  g_autofree guint8 *mut = NULL;
+
+  synth_finger (img, 168, 48, 0.7, 0.0, 0.0, 0.0, 1.0, 0.0, 6.0, 9);
+  probe = goodix_touch_extract_probe_u8 (&GOODIX_TOUCH_PROFILE_55A2, &opts, img, &err);
+  g_assert_no_error (err);
+  packed = goodix_touch_probe_pack (&GOODIX_TOUCH_PROFILE_55A2, &opts, probe, &err);
+  g_assert_no_error (err);
+  pdata = g_bytes_get_data (packed, &plen);
+  mut = g_malloc (plen);
+
+  /* 1. Unknown profile_id with NULL expected_profile */
+  memcpy (mut, pdata, plen);
+  put_u32 (mut + 12, 0xdeadbeefu);
+  assert_unpack_rejected (mut, plen, NULL);
+
+  /* 2. Out-of-bounds width/height */
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 16, 4);
+  assert_unpack_rejected (mut, plen, NULL);
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 16, 2000);
+  assert_unpack_rejected (mut, plen, NULL);
+
+  /* 3. Crafted step=0 and step=99 */
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 24 + 6, 0);
+  assert_unpack_rejected (mut, plen, &GOODIX_TOUCH_PROFILE_55A2);
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 24 + 6, 99);
+  assert_unpack_rejected (mut, plen, &GOODIX_TOUCH_PROFILE_55A2);
+
+  /* 4. Crafted mw/mh mismatch (prevents heap OOB read in verify_dense_map) */
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 24 + 8, 999);
+  assert_unpack_rejected (mut, plen, &GOODIX_TOUCH_PROFILE_55A2);
+
+  /* 5. Crafted valid_count > mw * mh */
+  memcpy (mut, pdata, plen);
+  put_u32 (mut + 24 + 16, 0xffffu);
+  assert_unpack_rejected (mut, plen, &GOODIX_TOUCH_PROFILE_55A2);
+
+  /* 6. Crafted rel_n > sub_n * sub_n */
+  memcpy (mut, pdata, plen);
+  put_u16 (mut + 22, 5);
+  assert_unpack_rejected (mut, plen, &GOODIX_TOUCH_PROFILE_55A2);
+
+  /* 7. Oversized profile rejected cleanly by extract_probe */
+  GoodixTouchProfile bad_prof = GOODIX_TOUCH_PROFILE_55A2;
+  bad_prof.width = 4096;
+  g_assert_null (goodix_touch_extract_probe_u8 (&bad_prof, &opts, img, &err));
+  g_clear_error (&err);
+}
+
 static void
 test_flat_frame (void)
 {
@@ -178,6 +282,7 @@ main (int argc, char *argv[])
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/goodix-touch/profiles-and-match", test_profiles_and_match);
   g_test_add_func ("/goodix-touch/probe-pack-helper", test_probe_pack_helper);
+  g_test_add_func ("/goodix-touch/malformed-gxtch01", test_malformed_gxtch01);
   g_test_add_func ("/goodix-touch/flat-frame", test_flat_frame);
   return g_test_run ();
 }

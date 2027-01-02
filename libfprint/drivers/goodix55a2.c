@@ -1887,6 +1887,11 @@ emit_touch_best (FpiDeviceGoodix55a2 *self)
 
   if (!self->touch_best_probe)
     return;
+  if (self->deactivating)
+    {
+      g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+      return;
+    }
   packed = goodix_touch_probe_pack (&GOODIX_TOUCH_PROFILE_55A2, &opts,
                                     self->touch_best_probe, &err);
   g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
@@ -1894,8 +1899,9 @@ emit_touch_best (FpiDeviceGoodix55a2 *self)
     {
       fp_warn ("GF3206 goodix-touch pack failed: %s",
                err ? err->message : "unknown");
-      fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
-                                   FP_DEVICE_RETRY_CENTER_FINGER);
+      if (!self->deactivating)
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
       return;
     }
 

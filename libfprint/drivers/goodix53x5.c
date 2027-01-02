@@ -1565,7 +1565,8 @@ capture_ssm_state (FpiSsm   *ssm,
                       nfeats, touch_err ? ": " : "",
                       touch_err ? touch_err->message : "");
               g_object_unref (img);
-              fpi_image_device_retry_scan (idev, FP_DEVICE_RETRY_CENTER_FINGER);
+              if (!self->deactivating)
+                fpi_image_device_retry_scan (idev, FP_DEVICE_RETRY_CENTER_FINGER);
               fpi_ssm_next_state (ssm);
               break;
             }

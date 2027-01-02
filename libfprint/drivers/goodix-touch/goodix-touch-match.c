@@ -279,23 +279,28 @@ solve_3x3 (gdouble A[3][3], gdouble b[3], gdouble x[3])
     for (gint c = r + 1; c < 3; c++)
       s -= M[r][c] * x[c];
     x[r] = s / M[r][r];
+    if (!isfinite (x[r]))
+      return FALSE;
   }
   return TRUE;
 }
 
-/* Bounded affine check: reject extreme scale/shear/reflection (Chicago scale gate). */
+/* Bounded affine check: reject extreme scale/shear/reflection/NaN (Chicago scale gate). */
 static gboolean
 affine_is_sane (const gdouble t[6])
 {
+  for (guint i = 0; i < 6; i++)
+    if (!isfinite (t[i]))
+      return FALSE;
   gdouble det = t[0] * t[4] - t[1] * t[3];
-  if (det < 0.78 || det > 1.30)
+  if (!(det >= 0.78 && det <= 1.30))
     return FALSE;
   gdouble sx = sqrt (t[0] * t[0] + t[3] * t[3]);
   gdouble sy = sqrt (t[1] * t[1] + t[4] * t[4]);
-  if (sx < 0.88 || sx > 1.14 || sy < 0.88 || sy > 1.14)
+  if (!(sx >= 0.88 && sx <= 1.14 && sy >= 0.88 && sy <= 1.14))
     return FALSE;
   gdouble cos_ang = (t[0] * t[1] + t[3] * t[4]) / (sx * sy);
-  if (fabs (cos_ang) > 0.14)
+  if (!(fabs (cos_ang) <= 0.14))
     return FALSE;
   return TRUE;
 }
@@ -391,8 +396,14 @@ verify_dense_map (const GoodixTouchMetricMap *A,
         if (!gt_get_bit (A->valid_bits, abit))
           continue;
         gdouble ax = (gdouble)(mx * stepA);
-        gint bmx = (gint)lrint ((it0 * ax + it1 * ay + it2 + sdx) / (gdouble)stepB);
-        gint bmy = (gint)lrint ((it3 * ax + it4 * ay + it5 + sdy) / (gdouble)stepB);
+        gdouble fbx = (it0 * ax + it1 * ay + it2 + sdx) / (gdouble)stepB;
+        gdouble fby = (it3 * ax + it4 * ay + it5 + sdy) / (gdouble)stepB;
+        if (!isfinite (fbx) || !isfinite (fby) ||
+            fbx < -0.5 || fby < -0.5 ||
+            fbx >= (gdouble)B->mw - 0.5 || fby >= (gdouble)B->mh - 0.5)
+          continue;
+        gint bmx = (gint)lrint (fbx);
+        gint bmy = (gint)lrint (fby);
         if (bmx < 0 || bmx >= (gint)B->mw || bmy < 0 || bmy >= (gint)B->mh)
           continue;
         guint bbit = (guint)bmy * B->mw + (guint)bmx;
@@ -481,6 +492,15 @@ goodix_touch_match_probes (const GoodixTouchProfile *profile,
 
   GoodixTouchOptions def = goodix_touch_default_options ();
   if (!opts) opts = &def;
+
+  if (opts->verify_mode == GOODIX_TOUCH_VERIFY_DUAL_BITS &&
+      (!a->map.ridge_bits || !a->map.secondary_bits || !a->map.valid_bits ||
+       !b->map.ridge_bits || !b->map.secondary_bits || !b->map.valid_bits ||
+       a->map.step == 0 || b->map.step == 0 ||
+       a->map.nbytes == 0 || b->map.nbytes == 0)) {
+    if (detail) *detail = res;
+    return FALSE;
+  }
 
   guint pair_cap = CLAMP (profile->pair_cap, 16u, GOODIX_TOUCH_MAX_FEATURES);
   MatchPair pairs[GOODIX_TOUCH_MAX_FEATURES];

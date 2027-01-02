@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "goodix-touch-internal.h"
 #include <gio/gio.h>
+#include <math.h>
 #include <string.h>
 
 static const guint8 GT_MAGIC[8] = { 'G', 'X', 'T', 'C', 'H', '0', '1', 0 };
@@ -297,7 +298,9 @@ goodix_touch_template_unpack (GBytes                   *bytes,
   guint16 h = read_u16 (d + 18);
   guint16 sub_n = read_u16 (d + 20);
   guint16 rel_n = read_u16 (d + 22);
-  if (ver != GT_TPL_VERSION || sub_n > GOODIX_TOUCH_MAX_SUBTPL) {
+  if (ver != GT_TPL_VERSION || sub_n > GOODIX_TOUCH_MAX_SUBTPL ||
+      w < 8 || h < 8 || w > 1024 || h > 1024 ||
+      rel_n > (guint32)sub_n * (guint32)sub_n) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "unsupported GXTCH01 header");
     return NULL;
   }
@@ -309,7 +312,11 @@ goodix_touch_template_unpack (GBytes                   *bytes,
 
   const GoodixTouchProfile *resolved = expected_profile ? expected_profile
                                        : goodix_touch_profile_by_id (pid);
-  GoodixTouchProfile prof = resolved ? *resolved : GOODIX_TOUCH_PROFILE_55A2;
+  if (!resolved) {
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "unknown GXTCH01 profile_id");
+    return NULL;
+  }
+  GoodixTouchProfile prof = *resolved;
   prof.profile_id = pid;
   prof.width = w;
   prof.height = h;
@@ -317,7 +324,7 @@ goodix_touch_template_unpack (GBytes                   *bytes,
 
   gsize pos = 24;
   for (guint i = 0; i < sub_n; i++) {
-    if (pos + 20 > body_end)
+    if (body_end - pos < 20)
       goto truncated;
     GoodixTouchProbe *p = g_new0 (GoodixTouchProbe, 1);
     p->profile_id = pid;
@@ -332,14 +339,30 @@ goodix_touch_template_unpack (GBytes                   *bytes,
     p->map.nbytes = read_u32 (d + pos + 12);
     p->map.valid_count = read_u32 (d + pos + 16);
     pos += 20;
+
+    if (p->map.step < 1 || p->map.step > 8) {
+      goodix_touch_probe_free (p);
+      goto truncated;
+    }
+    guint exp_mw = (w + p->map.step - 1u) / p->map.step;
+    guint exp_mh = (h + p->map.step - 1u) / p->map.step;
+    gsize exp_nb = ((gsize)exp_mw * (gsize)exp_mh + 7u) >> 3;
     if (p->count > GOODIX_TOUCH_MAX_FEATURES ||
-        pos + p->count * sizeof (GoodixTouchFeature) + 3 * (gsize)p->map.nbytes > body_end) {
+        p->map.mw != exp_mw || p->map.mh != exp_mh ||
+        p->map.nbytes != exp_nb ||
+        p->map.valid_count > (guint32)(exp_mw * exp_mh)) {
+      goodix_touch_probe_free (p);
+      goto truncated;
+    }
+    gsize feat_bytes = (gsize)p->count * sizeof (GoodixTouchFeature);
+    gsize map_bytes = 3u * exp_nb;
+    if (body_end - pos < feat_bytes + map_bytes) {
       goodix_touch_probe_free (p);
       goto truncated;
     }
     if (p->count > 0) {
-      memcpy (p->feats, d + pos, p->count * sizeof (GoodixTouchFeature));
-      pos += p->count * sizeof (GoodixTouchFeature);
+      memcpy (p->feats, d + pos, feat_bytes);
+      pos += feat_bytes;
     }
     if (p->map.nbytes > 0) {
       p->map.ridge_bits = g_malloc (p->map.nbytes);
@@ -353,10 +376,21 @@ goodix_touch_template_unpack (GBytes                   *bytes,
   }
 
   gsize rel_bytes = (gsize)rel_n * sizeof (GoodixTouchRelation);
-  if (pos + rel_bytes > body_end)
+  if (body_end - pos < rel_bytes)
     goto truncated;
-  if (rel_n > 0)
-    g_array_append_vals (tpl->relations, d + pos, rel_n);
+  if (rel_n > 0) {
+    for (guint r = 0; r < rel_n; r++) {
+      GoodixTouchRelation rel;
+      memcpy (&rel, d + pos + (gsize)r * sizeof (rel), sizeof (rel));
+      if (rel.a >= sub_n || rel.b >= sub_n ||
+          !isfinite (rel.overlap_ratio) || !isfinite (rel.score))
+        goto truncated;
+      for (guint ti = 0; ti < 6; ti++)
+        if (!isfinite (rel.transform[ti]))
+          goto truncated;
+      g_array_append_val (tpl->relations, rel);
+    }
+  }
   return tpl;
 
 truncated:

@@ -1422,9 +1422,15 @@ deliver_frame (FpiDeviceGoodix5e0a *self, FpiSsm *ssm)
                 nfeats, touch_err ? ": " : "",
                 touch_err ? touch_err->message : "");
         g_object_unref (img);
+        if (self->deactivating)
+          {
+            fpi_ssm_mark_completed (ssm);
+            return;
+          }
         fpi_image_device_retry_scan (FP_IMAGE_DEVICE (dev),
                                      FP_DEVICE_RETRY_CENTER_FINGER);
-        fpi_ssm_jump_to_state (ssm, SCAN_GET_IMAGE);
+        if (self->scan_ssm == ssm)
+          fpi_ssm_jump_to_state (ssm, SCAN_GET_IMAGE);
         return;
       }
   }

@@ -1218,15 +1218,16 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
           g_autoptr(GError) touch_err = NULL;
           guint nfeats = 0;
 
-          if (!goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5503,
-                                             img->data, &nfeats, &touch_err))
+          if (!img || !goodix_touch_attach_probe_u8 (img, &GOODIX_TOUCH_PROFILE_5503,
+                                                     img->data, &nfeats, &touch_err))
             {
               fp_dbg ("5503 goodix-touch retry (feats=%u%s%s)",
                       nfeats, touch_err ? ": " : "",
                       touch_err ? touch_err->message : "");
-              g_object_unref (img);
-              fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
-                                           FP_DEVICE_RETRY_CENTER_FINGER);
+              g_clear_object (&img);
+              if (!self->deactivating)
+                fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                             FP_DEVICE_RETRY_CENTER_FINGER);
               fpi_ssm_next_state (ssm);
               break;
             }

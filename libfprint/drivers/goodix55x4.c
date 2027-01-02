@@ -1154,6 +1154,11 @@ emit_touch_best (FpiDeviceGoodix55x4 *self)
 
   if (!self->touch_best_probe)
     return;
+  if (self->deactivating)
+    {
+      g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
+      return;
+    }
   packed = goodix_touch_probe_pack (&GOODIX_TOUCH_PROFILE_55X4, &opts,
                                     self->touch_best_probe, &err);
   g_clear_pointer (&self->touch_best_probe, goodix_touch_probe_free);
@@ -1161,8 +1166,9 @@ emit_touch_best (FpiDeviceGoodix55x4 *self)
     {
       fp_warn ("55x4 goodix-touch pack failed: %s",
                err ? err->message : "unknown");
-      fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
-                                   FP_DEVICE_RETRY_CENTER_FINGER);
+      if (!self->deactivating)
+        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                     FP_DEVICE_RETRY_CENTER_FINGER);
       return;
     }
 
@@ -1303,11 +1309,14 @@ process_frame (FpiDeviceGoodix55x4 *self)
 #ifdef GOODIX55X4_USE_TOUCH
   if (!finger_present)
     {
-      if (self->touch_have_best)
-        emit_touch_best (self);
-      else if (!self->deactivating)
-        fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
-                                     FP_DEVICE_RETRY_CENTER_FINGER);
+      if (!self->deactivating)
+        {
+          if (self->touch_have_best)
+            emit_touch_best (self);
+          else
+            fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                         FP_DEVICE_RETRY_CENTER_FINGER);
+        }
       swipe_reset (self);
       return TRUE;
     }
@@ -1340,11 +1349,14 @@ process_frame (FpiDeviceGoodix55x4 *self)
     if ((self->touch_have_best && self->touch_frame_count >= GOODIX55X4_TOUCH_BEST_WINDOW) ||
         self->touch_frame_count >= GOODIX55X4_TOUCH_MAX_FRAMES)
       {
-        if (self->touch_have_best)
-          emit_touch_best (self);
-        else if (!self->deactivating)
-          fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
-                                       FP_DEVICE_RETRY_CENTER_FINGER);
+        if (!self->deactivating)
+          {
+            if (self->touch_have_best)
+              emit_touch_best (self);
+            else
+              fpi_image_device_retry_scan (FP_IMAGE_DEVICE (self),
+                                           FP_DEVICE_RETRY_CENTER_FINGER);
+          }
         swipe_reset (self);
         return TRUE;
       }
@@ -1577,8 +1589,12 @@ scan_run_state (FpiSsm *ssm, FpDevice *device)
     case SCAN_PROCESS:
       if (process_frame (self))
         {
-          /* Swipe ended or wait cap hit: wind down via FDT up. */
-          fpi_ssm_jump_to_state (ssm, SCAN_FDT_UP);
+          /* Swipe ended or wait cap hit: wind down via FDT up only if
+           * this SSM is still active and not deactivating. */
+          if (self->deactivating || self->scan_ssm != ssm)
+            fpi_ssm_mark_completed (ssm);
+          else
+            fpi_ssm_jump_to_state (ssm, SCAN_FDT_UP);
         }
       else if (self->deactivating)
         {

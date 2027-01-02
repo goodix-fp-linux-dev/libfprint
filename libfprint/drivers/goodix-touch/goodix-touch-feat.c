@@ -270,7 +270,9 @@ goodix_touch_extract_probe (const GoodixTouchProfile *profile,
                             const guint16            *raw_u16,
                             GError                  **error)
 {
-  if (!profile || !raw_u16 || profile->width < 8 || profile->height < 8) {
+  if (!profile || !raw_u16 ||
+      profile->width < 8 || profile->height < 8 ||
+      profile->width > 1024 || profile->height > 1024) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                  "invalid goodix-touch profile or frame");
     return NULL;
@@ -426,7 +428,9 @@ goodix_touch_extract_probe_u8 (const GoodixTouchProfile *profile,
                                const guint8             *gray_u8,
                                GError                  **error)
 {
-  if (!profile || !gray_u8) {
+  if (!profile || !gray_u8 ||
+      profile->width < 8 || profile->height < 8 ||
+      profile->width > 1024 || profile->height > 1024) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                  "invalid gray frame args");
     return NULL;

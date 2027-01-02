@@ -280,3 +280,30 @@ Extended the unified `goodix-touch` matcher to **all 11 `FpImageDevice` Goodix T
 ### Verification
 - `build-all-touch` (all 11 `FpImageDevice` Goodix TLS drivers, `-Dgoodix-touch-drivers=all`, **OpenCV-free**): **`20/20` passed, `0` failed, `21` skipped**.
 - Note: only `27c6:55a2` is validated on real hardware in this tree; all other profiles keep conservative `accept_threshold = 0.30` and `min_empty_mean/max_empty_std = 0.0` until real captures are contributed.
+
+---
+
+## 9. Race, Memory-Safety & UB Audit Fixes (2027-01-02)
+
+Static audit across `goodix-touch/*.c`, core hooks, and all 11 driver integrations (note: `libasan`/`libubsan`/`valgrind` are not installed on this host, so dynamic sanitizer runs were unavailable):
+
+### Confirmed & Fixed Issues
+1. **Heap OOB read on crafted/corrupt `GXTCH01` (`goodix-touch-tpl.c`):**
+   - `goodix_touch_template_unpack()` previously trusted `map.step`, `map.mw`, `map.mh`, and `map.nbytes` independently. Now rejects unknown `profile_id` (when `expected_profile == NULL`), enforces `w, h ∈ [8, 1024]`, `step ∈ [1, 8]`, exact `mw/mh/nbytes` consistency, `valid_count <= mw * mh`, `rel_n <= sub_n * sub_n`, valid relation endpoints (`a, b < sub_n`), `isfinite()` on all serialized doubles, and overflow-safe `body_end - pos < need` bounds checks.
+2. **Synchronous `deactivating` / SSM teardown races:**
+   - `goodix55x4.c`: guarded `emit_touch_best()` and `retry_scan()` with `!self->deactivating`, and in `SCAN_PROCESS` guarded `fpi_ssm_jump_to_state(ssm, SCAN_FDT_UP)` with `self->deactivating || self->scan_ssm != ssm` (since `fpi_image_device_image_captured()` can synchronously trigger deactivation).
+   - `goodix55a2.c`: guarded `emit_touch_best()` and its pack-failure `retry_scan()` with `self->deactivating`.
+   - `goodix5e0a.c`: guarded retry path with `self->deactivating` (calling `fpi_ssm_mark_completed`) and guarded `fpi_ssm_jump_to_state(ssm, SCAN_GET_IMAGE)` with `self->scan_ssm == ssm`.
+   - `goodix5f10.c`, `goodix511.c`, `goodix581a.c`, `goodix5503.c`, `goodix53xd.c`, `goodix53x5.c`: guarded `retry_scan()` with `!self->deactivating` and added `NULL` `img` guards (`g_clear_object`) before reading `img->data`.
+3. **`NaN` / `lrint` UB / buffer-bound hardening (`goodix-touch-match.c`, `goodix-touch-feat.c`):**
+   - `solve_3x3()` checks `isfinite()` on solutions; `affine_is_sane()` checks `isfinite()` and negated range comparisons (`!(x >= lo && x <= hi)`) so `NaN` cannot slip past.
+   - `verify_dense_map()` checks `isfinite()` and bounds before `lrint()`.
+   - `goodix_touch_match_probes()` validates non-NULL metric planes and `step > 0` before `DUAL_BITS` verification.
+   - `goodix_touch_extract_probe{,_u8}()` enforce `width, height ∈ [8, 1024]`.
+4. **Regression tests (`tests/test-goodix-touch.c`):**
+   - Added `/goodix-touch/malformed-gxtch01` testing unknown `profile_id`, out-of-bounds dimensions, `step=0`/`step=99`, `mw/mh` mismatch, `valid_count > mw*mh`, `rel_n > sub_n*sub_n`, and oversized `extract_probe()`.
+
+### Re-Verification
+- `build-all-touch`: **`20/20` passed, `0` failed, `21` skipped**.
+- `build-touch-test`: **`13/13` passed, `0` failed, `21` skipped**.
+- `build-enclave-install`: **`13/13` passed, `0` failed, `21` skipped**.
