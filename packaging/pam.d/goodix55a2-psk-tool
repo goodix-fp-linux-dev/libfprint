@@ -1,0 +1,19 @@
+# PAM drop-in for the goodix55a2 PSK tool package.
+#
+# This file is installed as /etc/pam.d/goodix55a2-psk-tool
+# (see packaging/goodix55a2-psk-tool.nfpm.yaml, postinstall script).
+# It is NOT a stack file: it is included, by name, from the pam.d
+# files of the display managers the package supports.
+#
+# Enable it with:
+#   auth    include      goodix55a2-psk-tool
+# placed before the `auth substack password-auth` line of the DM's
+# pam.d file.  `sufficient` means a successful fingerprint match
+# short-circuits the rest of the stack; any failure falls through
+# to the password stack unchanged.
+#
+# The line itself is the one verified live on Fedora 45 (Plasma 6.8.4):
+#   auth sufficient pam_fprintd.so
+# (first line of the auth section of /etc/pam.d/sddm and
+#  /usr/lib/pam.d/plasmalogin on the reference system).
+auth        sufficient                                   pam_fprintd.so

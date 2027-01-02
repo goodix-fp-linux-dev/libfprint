@@ -22,6 +22,10 @@
 
 #include "fp-image.h"
 
+#ifdef HAVE_SIGFM
+#include "sigfm/sigfm.hpp"
+#endif /* HAVE_SIGFM */
+
 /**
  * FpiImageFlags:
  * @FPI_IMAGE_V_FLIPPED: the image is vertically flipped
@@ -67,6 +71,18 @@ struct _FpImage
   guint8    *binarized;
 
   GPtrArray *minutiae;
+#ifdef HAVE_SIGFM
+  SigfmImgInfo *sigfm_info;
+#endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_CHICAGO
+  struct _GoodixChicagoProbe *chicago_probe;
+#endif /* HAVE_GOODIX_CHICAGO */
+#ifdef HAVE_GOODIX_ENCLAVE
+  struct _GoodixEnclaveProbe *enclave_probe;
+#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  GBytes *touch_probe;
+#endif /* HAVE_GOODIX_TOUCH */
   guint      ref_count;
 };
 
@@ -79,3 +95,35 @@ gint fpi_mean_sq_diff_norm (const guint8 *buf1,
 FpImage *fpi_image_resize (FpImage *orig,
                            guint    w_factor,
                            guint    h_factor);
+
+#ifdef HAVE_SIGFM
+/* Opaque C++ SIGFM image info; internal only (kept out of fp-image.h
+ * so the GIR scanner never sees the C++ type). */
+typedef struct SigfmImgInfo SigfmImgInfo;
+SigfmImgInfo * fp_image_get_sigfm_info (FpImage *self);
+#endif /* HAVE_SIGFM */
+
+#ifdef HAVE_GOODIX_CHICAGO
+/* Prepared ChicagoHS probe for this image, set synchronously by the
+ * driver from its raw 12-bit frame. Opaque; see goodix-chicago.h. */
+typedef struct _GoodixChicagoProbe GoodixChicagoProbe;
+void fp_image_set_chicago_probe (FpImage             *self,
+                                GoodixChicagoProbe *probe);
+GoodixChicagoProbe *fp_image_get_chicago_probe (FpImage *self);
+#endif /* HAVE_GOODIX_CHICAGO */
+
+#ifdef HAVE_GOODIX_ENCLAVE
+/* Prepared enclave probe for this image, set synchronously by the
+ * driver from its raw 12-bit frame. See goodix-enclave.h. */
+typedef struct _GoodixEnclaveProbe GoodixEnclaveProbe;
+void fp_image_set_enclave_probe (FpImage              *self,
+                                 GoodixEnclaveProbe  *probe);
+GoodixEnclaveProbe *fp_image_get_enclave_probe (FpImage *self);
+#endif /* HAVE_GOODIX_ENCLAVE */
+
+#ifdef HAVE_GOODIX_TOUCH
+/* Packed 1-subtemplate GXTCH01 GBytes probe for the unified touch matcher. */
+void    fp_image_set_touch_probe (FpImage *self,
+                                  GBytes  *probe);
+GBytes *fp_image_get_touch_probe (FpImage *self);
+#endif /* HAVE_GOODIX_TOUCH */

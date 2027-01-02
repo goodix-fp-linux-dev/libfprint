@@ -17,6 +17,31 @@ libfprint_private_sources = [
     'fpi-ssm.c',
     'fpi-usb-transfer.c',
     'fpi-spi-transfer.c',
+    # Shared ChicagoHS matcher base (vendored from berkekbgz/libfprint-goodix-spi
+    # lib/goodix/chicago, chip 0x2504). Compiled always; the driver/print
+    # integration is gated by HAVE_GOODIX_CHICAGO. UNVALIDATED on hardware.
+    'drivers/goodix-chicago/goodix-chicago.c',
+    'drivers/goodix-chicago/goodix-chicago-bir.c',
+    'drivers/goodix-chicago/goodix-chicago-calibration.c',
+    'drivers/goodix-chicago/goodix-chicago-enrollment.c',
+    'drivers/goodix-chicago/goodix-chicago-feature.c',
+    'drivers/goodix-chicago/goodix-chicago-late-rejection-compat.c',
+    'drivers/goodix-chicago/goodix-chicago-late-rejection.c',
+    'drivers/goodix-chicago/goodix-chicago-match.c',
+    'drivers/goodix-chicago/goodix-chicago-preprocess.c',
+    'drivers/goodix-chicago/goodix-chicago-runtime.c',
+    'drivers/goodix-chicago/goodix-chicago-template.c',
+    'drivers/goodix-chicago/goodix-crc.c',
+    # Goodix 55a2-family enclave matcher (UNVALIDATED clean-room RE).
+    # Compiled always; driver/print integration gated by HAVE_GOODIX_ENCLAVE.
+    'drivers/goodix-enclave/goodix-enclave.c',
+    # Unified Goodix touch matcher (geometry-agnostic, OpenCV-free).
+    # Compiled always; driver/print integration gated by HAVE_GOODIX_TOUCH.
+    'drivers/goodix-touch/goodix-touch-profile.c',
+    'drivers/goodix-touch/goodix-touch-prep.c',
+    'drivers/goodix-touch/goodix-touch-feat.c',
+    'drivers/goodix-touch/goodix-touch-match.c',
+    'drivers/goodix-touch/goodix-touch-tpl.c',
 ]
 
 libfprint_public_headers = [
@@ -139,6 +164,76 @@ driver_sources = {
         [ 'drivers/synaptics/synaptics.c', 'drivers/synaptics/bmkt_message.c' ],
     'goodixmoc' :
         [ 'drivers/goodixmoc/goodix.c', 'drivers/goodixmoc/goodix_proto.c' ],
+    'goodix55a2' :
+        [ 'drivers/goodix55a2.c', 'drivers/goodix55a2-image.c',
+          'drivers/goodix55a2-secrets.c', 'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c',
+          'drivers/goodix-tls-nngate.c' ],
+    'goodix5125' :
+        [ 'drivers/goodix5125.c', 'drivers/goodix5125-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix55x4' :
+        [ 'drivers/goodix55x4.c', 'drivers/goodix55x4-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c' ],
+    'gxfp5130' :
+        [ 'drivers/gxfp5130.c', 'drivers/gxfp5130-profile.c',
+          'drivers/goodix-tls-session.c' ],
+    'gdix51c0' :
+        [ 'drivers/gdix51c0.c', 'drivers/gdix51c0-profile.c',
+          'drivers/goodix-tls-image.c', 'drivers/goodix-tls-session.c' ],
+    'goodix53xd' :
+        [ 'drivers/goodix53xd.c', 'drivers/goodix53xd-profile.c',
+          'drivers/goodix53xd_match.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix511' :
+        [ 'drivers/goodix511.c', 'drivers/goodix511-profile.c',
+          'drivers/goodix-tls-bestofn.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c' ],
+    'goodix5503' :
+        [ 'drivers/goodix5503.c', 'drivers/goodix5503-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix581a' :
+        [ 'drivers/goodix581a.c', 'drivers/goodix581a-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix53x5' :
+        [ 'drivers/goodix53x5.c', 'drivers/goodix53x5-profile.c',
+          'drivers/goodix53x5_proto.c',
+          'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-config.c' ],
+    'goodix5f10' :
+        [ 'drivers/goodix5f10.c', 'drivers/goodix5f10-profile.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c', 'drivers/goodix-tls-config.c' ],
+    'goodix5e0a' :
+        [ 'drivers/goodix5e0a.c', 'drivers/goodix5e0a-profile.c',
+          'drivers/goodix-tls-bestofn.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-psk.c', 'drivers/goodix-tls-image.c',
+          'drivers/goodix-tls-session.c' ],
+    'goodix533c' :
+        [ 'drivers/goodix533c/goodix533c.c',
+          'drivers/goodix533c/goodix533c-profile.c',
+          'drivers/goodix533c/goodix533c-match.c',
+          'drivers/goodix533c/goodix533c-enroll.c',
+          'drivers/goodix533c/goodix533c-auth.c',
+          'drivers/goodix533c/goodixtls.c',
+          'drivers/goodix-tls-proto.c',
+          'drivers/goodix-tls-image.c' ],
+
     'fpcmoc' :
         [ 'drivers/fpcmoc/fpc.c' ],
 }
@@ -156,12 +251,20 @@ helper_sources = {
         [ ],
     'virtual' :
         [ 'drivers/virtual-device-listener.c' ],
+    'openssl' : [],
+    'sigfm' : [],
 }
 
 drivers_sources = []
 drivers_cflags = []
 foreach driver: drivers
     drivers_sources += driver_sources[driver]
+    if driver == 'goodix55a2' and get_option('goodix55a2-nn-gate')
+        # Experimental scalar quality gate: off by default. When on,
+        # goodix55a2.c calls goodix_tls_nngate_* in addition to (never
+        # instead of) the scalar presence/MAD rules.
+        drivers_cflags += '-DGOODIX55A2_NN_GATE=1'
+    endif
 endforeach
 foreach helper : driver_helpers
     drivers_sources += helper_sources[helper]
@@ -255,15 +358,25 @@ libfprint_private = static_library('fprint-private',
     link_with: libnbis,
     install: false)
 
+libfprint_drivers_link_with = [libfprint_private]
+if have_sigfm
+    libfprint_drivers_link_with += libsigfm
+endif
+
 libfprint_drivers = static_library('fprint-drivers',
     sources: drivers_sources,
     c_args: drivers_cflags,
     dependencies: deps,
-    link_with: libfprint_private,
+    link_with: libfprint_drivers_link_with,
     install: false)
 
 mapfile = files('libfprint.ver')
 vflag = '-Wl,--version-script,@0@/@1@'.format(meson.source_root(), mapfile[0])
+
+libfprint_link_with = [libfprint_drivers, libfprint_private]
+if have_sigfm
+    libfprint_link_with += libsigfm
+endif
 
 libfprint = shared_library(versioned_libname.split('lib')[1],
     sources: [
@@ -274,7 +387,7 @@ libfprint = shared_library(versioned_libname.split('lib')[1],
     version: libversion,
     link_args : vflag,
     link_depends : mapfile,
-    link_with: [libfprint_drivers, libfprint_private],
+    link_with: libfprint_link_with,
     dependencies: deps,
     install: true)
 
@@ -292,14 +405,27 @@ install_headers(['fprint.h'] + libfprint_public_headers,
     subdir: versioned_libname
 )
 
+libfprint_private_dep_link_with = [libfprint_private]
+if have_sigfm
+    libfprint_private_dep_link_with += libsigfm
+endif
+
 libfprint_private_dep = declare_dependency(
     include_directories: include_directories('.'),
-    link_with: libfprint_private,
+    link_with: libfprint_private_dep_link_with,
     dependencies: [
         deps,
         libfprint_dep,
     ]
 )
+
+if 'goodix533c' in drivers
+    goodix533c_capture_test = executable('goodix533c-capture-test',
+        'drivers/goodix533c/capture_test.c',
+        dependencies: libfprint_private_dep,
+        link_with: libfprint_drivers,
+        install: false)
+endif
 
 udev_hwdb = executable('fprint-list-udev-hwdb',
     'fprint-list-udev-hwdb.c',

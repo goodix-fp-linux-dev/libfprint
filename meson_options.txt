@@ -30,3 +30,33 @@ option('doc',
        description: 'Whether to build the API documentation',
        type: 'boolean',
        value: true)
+
+option('sigfm',
+       description: 'Build the SIGFM (OpenCV) matching backend; drivers opt in via FpImageDeviceClass.algorithm when enabled',
+       type: 'feature',
+       value: 'disabled')
+
+option('goodix55a2-matcher',
+       description: 'Matcher for goodix55a2: "nbis" (default), "chicago" (shared ChicagoHS matcher), "enclave" (55a2 enclave matcher), or "touch" (unified goodix-touch matcher)',
+       type: 'string',
+       value: 'nbis')
+
+option('goodix55x4-matcher',
+       description: 'Matcher for goodix55x4: "nbis" (default, swipe) or "touch" (unified goodix-touch matcher, press)',
+       type: 'string',
+       value: 'nbis')
+
+option('goodix-touch-drivers',
+       description: 'Goodix TLS drivers opting into the unified goodix-touch matcher (comma-separated, or "all")',
+       type: 'array',
+       value: [])
+
+option('goodix5125-matcher',
+       description: 'Matcher for goodix5125 when SIGFM is disabled: "chicago" (shared ChicagoHS matcher, UNVALIDATED) or "nbis" (default)',
+       type: 'string',
+       value: 'nbis')
+
+option('goodix55a2-nn-gate',
+       description: 'Enable the experimental scalar quality gate (goodix-tls-nngate) in goodix55a2; off by default, UNVALIDATED on hardware',
+       type: 'boolean',
+       value: false)

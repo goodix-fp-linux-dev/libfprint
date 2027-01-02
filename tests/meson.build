@@ -37,6 +37,7 @@ drivers_tests = [
     'vfs5011',
     'vfs7552',
     'goodixmoc',
+    'goodix55a2',
     'nb1010',
     'egis0570',
     'fpcmoc',
@@ -152,13 +153,66 @@ unit_tests = [
     'fpi-device',
     'fpi-ssm',
     'fpi-assembling',
+    'sigfm-base',
+    'goodix55a2',
+    'goodix5503',
+    'goodix581a',
+    'goodix53x5',
+    'goodix533c',
 ]
+
+if 'goodix5e0a' in drivers
+    unit_tests += 'goodix5e0a'
+    unit_tests += 'goodix-bestofn'
+endif
+
+if 'goodix5f10' in drivers
+    unit_tests += 'goodix5f10'
+endif
+
+if 'goodix5125' in drivers
+    unit_tests += 'goodix5125'
+endif
+
+# The facade and backend are compiled into the private library
+# unconditionally; only the goodix5125 driver integration is gated
+# by -Dgoodix5125-matcher=chicago.
+unit_tests += 'goodix-chicago'
+unit_tests += 'goodix-enclave'
+unit_tests += 'goodix-touch'
 
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',
         'fp-device',
     ]
+endif
+
+if 'goodix53xd' in drivers
+    unit_tests += [
+        'goodix53xd',
+    ]
+endif
+
+if 'gxfp5130' in drivers
+    unit_tests += [
+        'gxfp5130',
+    ]
+endif
+
+if 'gdix51c0' in drivers
+    unit_tests += [
+        'gdix51c0',
+    ]
+endif
+
+if 'goodix511' in drivers
+    unit_tests += [
+        'goodix511',
+    ]
+    if 'goodix5e0a' not in drivers
+        unit_tests += 'goodix-bestofn'
+    endif
 endif
 
 unit_tests_deps = { 'fpi-assembling' : [cairo_dep] }
@@ -193,8 +247,120 @@ foreach test_name: unit_tests
     endif
 
     basename = 'test-' + test_name
+    test_extra_sources = []
+    if test_name == 'goodix53x5'
+        test_extra_sources += '../libfprint/drivers/goodix53x5-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix53x5_proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix533c'
+        test_extra_sources += '../libfprint/drivers/goodix533c/goodix533c-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+    endif
+    if test_name == 'goodix55a2'
+        test_extra_sources += '../libfprint/drivers/goodix55a2-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix55a2-secrets.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-nngate.c'
+        # 55x4 pipeline constants/geometry (profile data only).
+        test_extra_sources += '../libfprint/drivers/goodix55x4-profile.c'
+
+        # Verbatim community goodixtls framing encoder for equivalence KATs.
+        test_extra_sources += 'goodix_proto_ref.c'
+    endif
+    if test_name == 'goodix53xd'
+        test_extra_sources += '../libfprint/drivers/goodix53xd-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix53xd_match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'gxfp5130'
+        test_extra_sources += '../libfprint/drivers/gxfp5130-profile.c'
+    endif
+    if test_name == 'gdix51c0'
+        test_extra_sources += '../libfprint/drivers/gdix51c0-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+    endif
+    if test_name == 'goodix511'
+        test_extra_sources += '../libfprint/drivers/goodix511-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix5503'
+        test_extra_sources += '../libfprint/drivers/goodix5503-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix5e0a'
+        test_extra_sources += '../libfprint/drivers/goodix5e0a-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-session.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-bestofn.c'
+    endif
+    if test_name == 'goodix-bestofn'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-bestofn.c'
+    endif
+    if test_name == 'goodix5f10'
+        test_extra_sources += '../libfprint/drivers/goodix5f10-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix5125'
+        test_extra_sources += '../libfprint/drivers/goodix5125-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-psk.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
+    if test_name == 'goodix-enclave'
+        test_extra_sources += '../libfprint/drivers/goodix-enclave/goodix-enclave.c'
+    endif
+    if test_name == 'goodix-touch'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-prep.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-feat.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-touch/goodix-touch-tpl.c'
+    endif
+    if test_name == 'goodix-chicago'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-bir.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-calibration.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-enrollment.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-feature.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-late-rejection-compat.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-late-rejection.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-match.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-preprocess.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-runtime.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-chicago-template.c'
+        test_extra_sources += '../libfprint/drivers/goodix-chicago/goodix-crc.c'
+    endif
+    if test_name == 'goodix581a'
+        test_extra_sources += '../libfprint/drivers/goodix581a-profile.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-proto.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-image.c'
+        test_extra_sources += '../libfprint/drivers/goodix-tls-config.c'
+    endif
     test_exe = executable(basename,
-        sources: [basename + '.c', test_config_h],
+        sources: [basename + '.c', test_config_h] + test_extra_sources,
         dependencies: [ libfprint_private_dep ] + extra_deps,
         c_args: common_cflags,
         link_with: test_utils,

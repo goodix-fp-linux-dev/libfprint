@@ -1,0 +1,58 @@
+# goodix55a2 PSK tool + PAM deployment for Fedora (RPM via nfpm).
+#
+# Build prerequisites:
+#   meson setup build -Ddrivers=goodix55a2 -Ddoc=false
+#   ninja -C build
+# Then package (nfpm must be installed, e.g. from the nfpm release):
+#   nfpm pkg --packager rpm --config packaging/goodix55a2-psk-tool.nfpm.yaml \
+#       --target dist/goodix55a2-psk-tool-1.94.5.rpm
+# The `src:` paths below are relative to the repository root, matching
+# the convention of nfpm_rpm_sample.yaml (./build/...).
+#
+# Design: the PSK tool itself needs only libusb (runtime), but this
+# package depends on libfprint + libssl so it is never installed
+# without the driver it provisions and the TLS support the driver
+# links against.  The udev rule (70-libfprint-2.rules) is generated
+# and shipped by the libfprint package itself (libfprint/meson.build,
+# install_udev_rules), so this package deliberately ships no udev
+# rule; it depends on the package that provides one.
+#
+# PAM: system-auth is authselect-managed (symlink into
+# /etc/authselect/); the postinstall script enables the
+# `with-fingerprint` authselect feature instead of editing the
+# generated file, and adds an `auth include goodix55a2-psk-tool`
+# line to the plain pam.d files of sddm / plasmalogin.  See
+# packaging/README.md for the full rationale and rollback.
+name: "goodix55a2-psk-tool"
+arch: "amd64"
+platform: "linux"
+version: "1.94.5"
+section: "default"
+priority: "extra"
+maintainer: "Goodix Fingerprint Linux Development"
+description: |
+  PSK provisioning and recovery tool for the Goodix GF3206
+  (27c6:55a2) fingerprint sensor, plus PAM wiring that enables
+  pam_fprintd for sudo and the display managers without hand-editing
+  authselect-managed files.
+vendor: "Goodix Fingerprint Linux Development"
+homepage: "https://github.com/goodix-fp-linux-dev/libfprint"
+license: "GNU LGPL 2.1"
+depends:
+  - libfprint
+  - libssl
+  - libusb1
+  - pam
+  - fprintd
+contents:
+  - src: ./build/goodix55a2-psk-tool
+    dst: /usr/bin/goodix55a2-psk-tool
+    file_info:
+      mode: 0755
+  - src: ./packaging/pam.d/goodix55a2-psk-tool
+    dst: /etc/pam.d/goodix55a2-psk-tool
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh
+  postremove: ./packaging/scripts/postremoval.sh

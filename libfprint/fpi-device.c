@@ -432,6 +432,9 @@ fpi_device_get_udev_data (FpDevice *device, FpiDeviceUdevSubtypeFlags subtype)
     case FPI_DEVICE_UDEV_SUBTYPE_HIDRAW:
       return priv->udev_data.hidraw_path;
 
+    case FPI_DEVICE_UDEV_SUBTYPE_CHARDEV:
+      return priv->udev_data.chardev_path;
+
     case FPI_DEVICE_UDEV_SUBTYPE_SPIDEV:
       return priv->udev_data.spidev_path;
 
@@ -1168,7 +1171,16 @@ fpi_device_open_complete (FpDevice *device, GError *error)
     fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_BOOL,
                                     GUINT_TO_POINTER (TRUE));
   else
-    fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_ERROR, error);
+    {
+      if (priv->type == FP_DEVICE_TYPE_USB && priv->usb_device)
+        {
+          g_autoptr(GError) close_error = NULL;
+          if (!g_usb_device_close (priv->usb_device, &close_error))
+            g_debug ("Failed to close USB device after open error: %s",
+                     close_error ? close_error->message : "unknown");
+        }
+      fpi_device_return_task_in_idle (device, FP_DEVICE_TASK_RETURN_ERROR, error);
+    }
 }
 
 /**

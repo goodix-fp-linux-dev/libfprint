@@ -34,6 +34,7 @@
 typedef enum {
   FPI_DEVICE_UDEV_SUBTYPE_SPIDEV = 1 << 0,
   FPI_DEVICE_UDEV_SUBTYPE_HIDRAW = 1 << 1,
+  FPI_DEVICE_UDEV_SUBTYPE_CHARDEV = 1 << 2,
 } FpiDeviceUdevSubtypeFlags;
 
 /**
@@ -59,6 +60,7 @@ struct _FpIdEntry
     {
       FpiDeviceUdevSubtypeFlags udev_types;
       const gchar              *spi_acpi_id;
+      const gchar              *chardev_acpi_id;
       struct
       {
         guint pid;

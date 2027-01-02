@@ -124,6 +124,8 @@ default_drivers = [
     'upeksonly',
     'upekts',
     'goodixmoc',
+    'goodix55a2',
+    'goodix533c',
     'nb1010',
     'fpcmoc',
 
@@ -138,7 +140,13 @@ endian_independent_drivers = virtual_drivers + [
     'synaptics',
 ]
 
-all_drivers = default_drivers + virtual_drivers
+# Opt-in only: pulls in OpenCV (SIGFM) and the socketpair TLS server.
+# Not in default_drivers.
+all_drivers_only = [
+    'goodix533c',
+]
+
+all_drivers = default_drivers + virtual_drivers + all_drivers_only
 
 if drivers == [ 'all' ]
     drivers = all_drivers
@@ -158,6 +166,19 @@ driver_helper_mapping = {
     'aes4000' : [ 'aeslib', 'aes3k' ],
     'uru4000' : [ 'nss' ],
     'elanspi' : [ 'udev' ],
+    'goodix55a2' : [ 'openssl' ],
+    'goodix55x4' : [ 'openssl' ],
+    'goodix511' : [ 'openssl' ],
+    'goodix5125' : [ 'openssl' ],
+    'goodix53xd' : [ 'openssl' ],
+    'goodix5f10' : [ 'openssl' ],
+    'goodix5503' : [ 'openssl' ],
+    'goodix581a' : [ 'openssl' ],
+    'goodix53x5' : [ 'openssl' ],
+    'goodix5e0a' : [ 'openssl' ],
+    'gxfp5130' : [ 'openssl', 'udev' ],
+    'gdix51c0' : [ 'openssl', 'udev' ],
+    'goodix533c' : [ 'openssl', 'sigfm' ],
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
@@ -171,6 +192,69 @@ foreach driver : drivers
                 driver_helpers += helper
             endif
         endforeach
+    endif
+endforeach
+
+# Global SIGFM opt-in: build the OpenCV backend (and define HAVE_SIGFM for
+# the base) when -Dsigfm=enabled, or when a driver that requires it
+# (goodix533c) is in the driver set via driver_helper_mapping.
+if get_option('sigfm').enabled() and 'sigfm' not in driver_helpers
+    driver_helpers += 'sigfm'
+endif
+
+# Shared ChicagoHS matcher (goodix5125 opt-in). SIGFM still wins when
+# -Dsigfm=enabled; the flag only takes effect when SIGFM is off.
+if 'goodix5125' in drivers and get_option('goodix5125-matcher') == 'chicago' \
+        and not get_option('sigfm').enabled()
+    libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
+endif
+
+# Goodix 55a2 matcher selection. Default: nbis.
+if 'goodix55a2' in drivers
+    _m55a2 = get_option('goodix55a2-matcher')
+    if _m55a2 == 'enclave'
+        libfprint_conf.set10('HAVE_GOODIX_ENCLAVE', true)
+    elif _m55a2 == 'touch'
+        libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+        libfprint_conf.set10('GOODIX55A2_USE_TOUCH', true)
+    elif _m55a2 == 'chicago' and not get_option('sigfm').enabled()
+        libfprint_conf.set10('HAVE_GOODIX_CHICAGO', true)
+    endif
+endif
+
+# Goodix 55x4 matcher selection. Default: nbis (swipe).
+if 'goodix55x4' in drivers and get_option('goodix55x4-matcher') == 'touch'
+    libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+    libfprint_conf.set10('GOODIX55X4_USE_TOUCH', true)
+endif
+
+# Unified goodix-touch opt-in list for the remaining Goodix TLS drivers
+# (e.g. -Dgoodix-touch-drivers=goodix5f10,goodix511,goodix581a or =all).
+_gt_drivers = get_option('goodix-touch-drivers')
+_gt_map = {
+    'goodix55a2': 'GOODIX55A2_USE_TOUCH',
+    'goodix55x4': 'GOODIX55X4_USE_TOUCH',
+    'goodix5f10': 'GOODIX5F10_USE_TOUCH',
+    'goodix511':  'GOODIX511_USE_TOUCH',
+    'goodix5125': 'GOODIX5125_USE_TOUCH',
+    'goodix581a': 'GOODIX581A_USE_TOUCH',
+    'goodix5503': 'GOODIX5503_USE_TOUCH',
+    'goodix53xd': 'GOODIX53XD_USE_TOUCH',
+    'goodix5e0a': 'GOODIX5E0A_USE_TOUCH',
+    'goodix53x5': 'GOODIX53X5_USE_TOUCH',
+    'gxfp5130':   'GXFP5130_USE_TOUCH',
+}
+_gt_all = 'all' in _gt_drivers
+foreach _gdrv, _gdef : _gt_map
+    if _gdrv in drivers and (_gt_all or _gdrv in _gt_drivers)
+        if _gdrv == 'goodix55a2' and get_option('goodix55a2-matcher') != 'nbis'
+            continue
+        endif
+        if _gdrv == 'goodix55x4' and get_option('goodix55x4-matcher') != 'nbis'
+            continue
+        endif
+        libfprint_conf.set10('HAVE_GOODIX_TOUCH', true)
+        libfprint_conf.set10(_gdef, true)
     endif
 endforeach
 
@@ -195,6 +279,7 @@ udev_rules = get_option('udev_rules')
 install_udev_rules = udev_rules.enabled()
 
 optional_deps = []
+have_sigfm = false
 
 # Resolve extra dependencies
 foreach i : driver_helpers
@@ -220,6 +305,44 @@ foreach i : driver_helpers
         endif
 
         optional_deps += nss_dep
+    elif i == 'openssl'
+        openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
+        if not openssl_dep.found()
+            error('OpenSSL is required for @0@'.format(driver))
+        endif
+        optional_deps += openssl_dep
+        threads_dep = dependency('threads', required: false)
+        if not threads_dep.found()
+            error('threads is required for @0@'.format(driver))
+        endif
+        optional_deps += threads_dep
+    elif i == 'sigfm'
+        have_sigfm = true
+        libfprint_conf.set10('HAVE_SIGFM', true)
+        opencv_pc = dependency('opencv5', required: false)
+        if not opencv_pc.found()
+            opencv_pc = dependency('opencv4', required: false)
+        endif
+        if not opencv_pc.found()
+            error('opencv (opencv5 or opencv4) is required for @0@'.format(driver))
+        endif
+        opencv_includes = opencv_pc.partial_dependency(compile_args: true, includes: true)
+        opencv_core = cpp.find_library('opencv_core')
+        opencv_features2d = cpp.find_library('opencv_features2d', required: false)
+        if not opencv_features2d.found()
+            opencv_features2d = cpp.find_library('opencv_features')
+        endif
+        opencv_flann = cpp.find_library('opencv_flann')
+        opencv_imgproc = cpp.find_library('opencv_imgproc')
+        opencv_dep = declare_dependency(
+            dependencies: [opencv_includes, opencv_core, opencv_features2d, opencv_flann, opencv_imgproc],
+        )
+        optional_deps += opencv_dep
+        libsigfm = static_library('sigfm',
+            'sigfm/sigfm.cpp',
+            dependencies: [opencv_dep],
+            cpp_args: ['-std=c++17'],
+            install: false)
     elif i == 'udev'
         install_udev_rules = true
 
@@ -323,3 +446,21 @@ pkgconfig.generate(
 )
 
 summary({'Drivers': drivers, }, section: 'Drivers')
+
+# Goodix GF3206 (27c6:55a2) PSK provisioning/recovery helpers. The
+# sensor-facing check/reset is a compiled libusb tool; the Python scripts
+# handle offline Windows-DPAPI/registry recovery.
+if 'goodix55a2' in drivers
+    goodix55a2_psk_tool_dep = dependency('libusb-1.0', required: false)
+    if goodix55a2_psk_tool_dep.found()
+        executable('goodix55a2-psk-tool',
+            'libfprint/drivers/goodix55a2-psk-tool.c',
+            dependencies: goodix55a2_psk_tool_dep,
+            install: true)
+    endif
+
+    # Meson preserves the source directory name, so the parent is datadir/.
+    install_subdir('tools/goodix55a2',
+        install_dir: get_option('datadir'),
+        exclude_directories: ['__pycache__'])
+endif

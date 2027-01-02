@@ -20,6 +20,7 @@
 #pragma once
 
 #include "fpi-device.h"
+#include "fpi-print.h"
 #include "fp-image-device.h"
 
 /**
@@ -107,6 +108,10 @@ struct _FpImageDeviceClass
   gint          bz3_threshold;
   gint          img_width;
   gint          img_height;
+  /* Matching algorithm; 0 (FPI_PRINT_UNDEFINED) means the NBIS default.
+   * Set to FPI_PRINT_SIGFM (only under HAVE_SIGFM) to use SIGFM extraction
+   * and matching instead of NBIS minutiae detection. */
+  FpiPrintType  algorithm;
 
   void          (*img_open)     (FpImageDevice *dev);
   void          (*img_close)    (FpImageDevice *dev);

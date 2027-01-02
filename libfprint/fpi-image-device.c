@@ -137,6 +137,15 @@ fp_image_device_change_state (FpImageDevice *self, FpiImageDeviceState state)
     g_warning ("Internal state machine issue: transition from %s to %s should not happen!",
                prev_state_str, state_str);
 
+  /* Once deactivating, only the DEACTIVATING -> INACTIVE transition
+   * (via fpi_image_device_deactivate_complete) is valid. Late
+   * finger-status reports from a still-running scan must not move
+   * the state out of DEACTIVATING, or deactivate_complete's state
+   * assertion fires and the device stays claimed. */
+  if (priv->state == FPI_IMAGE_DEVICE_STATE_DEACTIVATING &&
+      state != FPI_IMAGE_DEVICE_STATE_INACTIVE)
+    return;
+
   priv->state = state;
   g_object_notify (G_OBJECT (self), "fpi-image-device-state");
   g_signal_emit_by_name (self, "fpi-image-device-state-changed", priv->state);
@@ -247,6 +256,27 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   priv = fp_image_device_get_instance_private (FP_IMAGE_DEVICE (device));
   priv->minutiae_scan_active = FALSE;
 
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (priv->algorithm == FPI_PRINT_ENCLAVE)
+    {
+      /* No async extraction ran for enclave; skip the finish call. */
+      goto sync_extract_done;
+    }
+#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+    {
+      /* No async extraction ran for goodix-touch; skip the finish call. */
+      goto sync_extract_done;
+    }
+#endif /* HAVE_GOODIX_TOUCH */
+#ifdef HAVE_GOODIX_CHICAGO
+  if (priv->algorithm == FPI_PRINT_CHICAGO)
+    {
+      /* No async extraction ran for Chicago; skip the finish call. */
+      goto sync_extract_done;
+    }
+#endif /* HAVE_GOODIX_CHICAGO */
   if (!fp_image_detect_minutiae_finish (image, res, &error))
     {
       /* Cancel operation . */
@@ -264,6 +294,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Minutiae detection failed, please retry");
     }
 
+sync_extract_done:
   action = fpi_device_get_current_action (device);
 
   if (action == FPI_DEVICE_ACTION_CAPTURE)
@@ -276,7 +307,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   if (!error)
     {
       print = fp_print_new (device);
-      fpi_print_set_type (print, FPI_PRINT_NBIS);
+      fpi_print_set_type (print, priv->algorithm);
       if (!fpi_print_add_from_image (print, image, &error))
         {
           g_clear_object (&print);
@@ -323,7 +354,29 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
 
       fpi_device_get_verify_data (device, &template);
       if (print)
-        result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
+        {
+#ifdef HAVE_SIGFM
+          if (priv->algorithm == FPI_PRINT_SIGFM)
+            result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+          if (priv->algorithm == FPI_PRINT_ENCLAVE)
+            result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+          if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+            result = fpi_print_touch_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_TOUCH */
+#ifdef HAVE_GOODIX_CHICAGO
+          if (priv->algorithm == FPI_PRINT_CHICAGO)
+            result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_CHICAGO */
+            result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
+        }
       else
         result = FPI_MATCH_ERROR;
 
@@ -342,8 +395,42 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       for (i = 0; !error && i < templates->len; i++)
         {
           FpPrint *template = g_ptr_array_index (templates, i);
+          FpiMatchResult match_result;
 
-          if (fpi_print_bz3_match (template, print, priv->bz3_threshold, &error) == FPI_MATCH_SUCCESS)
+          /* Skip templates of a different print type (mixed store after
+           * switching matchers) instead of aborting the whole identify
+           * on the first type-mismatch error. */
+          {
+            FpiPrintType template_type;
+
+            g_object_get (template, "fpi-type", &template_type, NULL);
+            if (template_type != priv->algorithm)
+              continue;
+          }
+
+#ifdef HAVE_SIGFM
+          if (priv->algorithm == FPI_PRINT_SIGFM)
+            match_result = fpi_print_sigfm_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+          if (priv->algorithm == FPI_PRINT_ENCLAVE)
+            match_result = fpi_print_enclave_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+          if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+            match_result = fpi_print_touch_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_TOUCH */
+#ifdef HAVE_GOODIX_CHICAGO
+          if (priv->algorithm == FPI_PRINT_CHICAGO)
+            match_result = fpi_print_chicago_match (template, print, priv->bz3_threshold, &error);
+          else
+#endif /* HAVE_GOODIX_CHICAGO */
+            match_result = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
+
+          if (match_result == FPI_MATCH_SUCCESS)
             {
               result = template;
               break;
@@ -494,15 +581,56 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
 
   priv->minutiae_scan_active = TRUE;
 
-  /* XXX: We also detect minutiae in capture mode, we solely do this
-   *      to normalize the image which will happen as a by-product. */
-  fp_image_detect_minutiae (image,
-                            fpi_device_get_cancellable (FP_DEVICE (self)),
-                            fpi_image_device_minutiae_detected,
-                            self);
+#ifdef HAVE_SIGFM
+  if (priv->algorithm == FPI_PRINT_SIGFM)
+    {
+      fp_image_extract_sigfm_info (image,
+                                   fpi_device_get_cancellable (FP_DEVICE (self)),
+                                   fpi_image_device_minutiae_detected,
+                                   self);
+    }
+  else
+#endif /* HAVE_SIGFM */
+#ifdef HAVE_GOODIX_ENCLAVE
+  if (priv->algorithm == FPI_PRINT_ENCLAVE)
+    {
+      /* Enclave extraction already ran synchronously in the driver's
+       * capture path (raw 12-bit frame); no async extraction here. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image), NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_ENCLAVE */
+#ifdef HAVE_GOODIX_TOUCH
+  if (priv->algorithm == FPI_PRINT_GOODIX_TOUCH)
+    {
+      /* goodix-touch extraction ran synchronously in the driver's capture path. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image), NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_TOUCH */
+#ifdef HAVE_GOODIX_CHICAGO
+  if (priv->algorithm == FPI_PRINT_CHICAGO)
+    {
+      /* Chicago extraction already ran synchronously in the driver's
+       * capture path (raw 12-bit frame); no async extraction here. */
+      fpi_image_device_minutiae_detected (G_OBJECT (image),
+                                          NULL, self);
+    }
+  else
+#endif /* HAVE_GOODIX_CHICAGO */
+    {
+      /* XXX: We also detect minutiae in capture mode, we solely do this
+       *      to normalize the image which will happen as a by-product. */
+      fp_image_detect_minutiae (image,
+                                fpi_device_get_cancellable (FP_DEVICE (self)),
+                                fpi_image_device_minutiae_detected,
+                                self);
+    }
 
-  /* XXX: This is wrong if we add support for raw capture mode. */
-  fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);
+  /* Synchronous matchers (enclave/chicago) complete and may begin
+   * deactivating inside fpi_image_device_minutiae_detected(). */
+  if (priv->state == FPI_IMAGE_DEVICE_STATE_CAPTURE)
+    fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);
 }
 
 /**
